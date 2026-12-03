@@ -104,7 +104,16 @@ async function handleApiRequest(req, res) {
   try {
     // Rotas públicas
     if (pathname === '/api/health' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: true, timestamp: new Date().toISOString() });
+      return sendJson(res, 200, {
+        ok: true,
+        region: process.env.VERCEL_REGION || 'local',
+        envCheck: {
+          CLIENT_ID: Boolean(process.env.CLIENT_ID),
+          CLIENT_SECRET: Boolean(process.env.CLIENT_SECRET),
+          API_TOKEN: Boolean(process.env.API_TOKEN),
+        },
+        timestamp: new Date().toISOString(),
+      });
     }
 
     if (pathname === '/api/auth/login' && req.method === 'POST') {

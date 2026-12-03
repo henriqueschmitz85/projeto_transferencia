@@ -28,12 +28,24 @@ function loadEnv(envPath) {
   return env;
 }
 
-const ENV = {
+const RAW_ENV = {
   ...loadEnv(path.join(__dirname, '..', '.env')),
   ...process.env,
 };
 
-const BASE_URL = ENV.SANKHYA_BASE_URL || 'https://api.sankhya.com.br';
+function cleanEnvVal(v) {
+  return String(v || '').trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
+function getCredentials() {
+  return {
+    clientId: cleanEnvVal(process.env.CLIENT_ID || RAW_ENV.CLIENT_ID),
+    clientSecret: cleanEnvVal(process.env.CLIENT_SECRET || RAW_ENV.CLIENT_SECRET),
+    apiToken: cleanEnvVal(process.env.API_TOKEN || RAW_ENV.API_TOKEN),
+  };
+}
+
+const BASE_URL = cleanEnvVal(RAW_ENV.SANKHYA_BASE_URL) || 'https://api.sankhya.com.br';
 
 // Locais padrão por unidade UP MAIS
 const DEFAULT_LOCAL_BY_EMP = {
@@ -129,10 +141,23 @@ async function getAccessToken(forceRefresh = false) {
     return tokenCache.accessToken;
   }
 
+  const { clientId, clientSecret, apiToken } = getCredentials();
+  const faltando = [
+    !clientId && 'CLIENT_ID',
+    !clientSecret && 'CLIENT_SECRET',
+    !apiToken && 'API_TOKEN',
+  ].filter(Boolean);
+
+  if (faltando.length > 0) {
+    throw new Error(
+      `Variáveis não configuradas no servidor (${faltando.join(', ')}). Na Vercel, vá em Settings > Environment Variables, salve-as e faça um Redeploy.`
+    );
+  }
+
   const formBody = new URLSearchParams({
     grant_type: 'client_credentials',
-    client_id: ENV.CLIENT_ID || '',
-    client_secret: ENV.CLIENT_SECRET || '',
+    client_id: clientId,
+    client_secret: clientSecret,
   }).toString();
 
   const res = await httpRequest(`${BASE_URL}/authenticate`, {
@@ -140,7 +165,7 @@ async function getAccessToken(forceRefresh = false) {
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
-      'X-Token': ENV.API_TOKEN || '',
+      'X-Token': apiToken,
     },
     body: formBody,
   });
@@ -1395,11 +1420,24 @@ async function autenticarUsuarioSankhya({ usuario, senha }) {
     throw new Error('Informe seu usuário e senha do Sankhya.');
   }
 
+  const { clientId, clientSecret, apiToken } = getCredentials();
+  const faltando = [
+    !clientId && 'CLIENT_ID',
+    !clientSecret && 'CLIENT_SECRET',
+    !apiToken && 'API_TOKEN',
+  ].filter(Boolean);
+
+  if (faltando.length > 0) {
+    throw new Error(
+      `Variáveis ausentes na Vercel: ${faltando.join(', ')}. Cadastre em Settings > Environment Variables e clique em Redeploy.`
+    );
+  }
+
   // Gera token OAuth isolado apenas para validar a credencial do usuário no MobileLoginSP
   const formBody = new URLSearchParams({
     grant_type: 'client_credentials',
-    client_id: ENV.CLIENT_ID || '',
-    client_secret: ENV.CLIENT_SECRET || '',
+    client_id: clientId,
+    client_secret: clientSecret,
   }).toString();
 
   const authOAuth = await httpRequest(`${BASE_URL}/authenticate`, {
@@ -1407,14 +1445,21 @@ async function autenticarUsuarioSankhya({ usuario, senha }) {
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
-      'X-Token': ENV.API_TOKEN || '',
+      'X-Token': apiToken,
     },
     body: formBody,
   });
 
   const oauthToken = authOAuth.data?.access_token || authOAuth.data?.bearerToken;
   if (authOAuth.status !== 200 || !oauthToken) {
-    throw new Error('Falha ao conectar ao Gateway Sankhya. Verifique CLIENT_ID, CLIENT_SECRET e API_TOKEN.');
+    const det =
+      authOAuth.data?.error_description ||
+      authOAuth.data?.message ||
+      authOAuth.raw?.slice(0, 140) ||
+      `HTTP ${authOAuth.status}`;
+    throw new Error(
+      `Falha ao autenticar no Gateway Sankhya (${det}). Confira os valores de CLIENT_ID, CLIENT_SECRET e API_TOKEN na Vercel.`
+    );
   }
 
   const loginPayload = JSON.stringify({
