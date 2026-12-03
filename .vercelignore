@@ -1,0 +1,6 @@
+.env
+data/
+certs/
+*.bat
+*.vbs
+test-sankhya.js

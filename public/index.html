@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transferência de Estoque — UP MAIS / Sankhya</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- TELA DE LOGIN INTEGRADA AO SANKHYA -->
+  <div id="loginOverlay" class="login-overlay">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">UP+</div>
+        <div>
+          <h2>Acesso ao Sistema de Transferências</h2>
+          <p>Entre com seu mesmo usuário e senha do Sankhya ERP</p>
+        </div>
+      </div>
+
+      <div id="loginErroBox" class="alert alert-error hidden" style="margin-bottom:14px"></div>
+
+      <form id="formLoginSankhya" class="login-form">
+        <div>
+          <label for="loginUsuario">Usuário do Sankhya</label>
+          <input
+            type="text"
+            id="loginUsuario"
+            placeholder="Ex.: SUP ou seu login Sankhya"
+            autocomplete="username"
+            required
+          />
+        </div>
+        <div>
+          <label for="loginSenha">Senha do Sankhya</label>
+          <input
+            type="password"
+            id="loginSenha"
+            placeholder="Digite sua senha do Sankhya"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <button type="submit" id="btnEntrarLogin" class="btn btn-primary btn-lg btn-block">
+          Entrar no Sistema
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge">UP+</div>
+        <div>
+          <h1>Controle de Transferências</h1>
+          <p>Integração em tempo real Sankhya ERP (Saída TOP 5001 • Entrada TOP 5005)</p>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="saida" type="button">
+          <span class="tab-step">1</span>
+          Expedição (Saída)
+        </button>
+        <button class="tab-btn" data-tab="entrada" type="button">
+          <span class="tab-step">2</span>
+          Recebimento (Entrada)
+        </button>
+        <button class="tab-btn" data-tab="recentes" type="button">
+          <span class="tab-step">3</span>
+          Dashboard de Notas
+          <span id="badgePendentesTopo" class="nav-alert-pill hidden">0</span>
+        </button>
+      </nav>
+
+      <div id="userHeaderBar" class="user-chip hidden">
+        <span id="userNomeHeader">Usuário</span>
+        <button type="button" id="btnLogout" class="btn-logout">Sair</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="globalAlert" class="alert hidden"></div>
+
+    <!-- ========================================================= -->
+    <!-- ABA 1: EXPEDIÇÃO / SAÍDA DE MERCADORIA                    -->
+    <!-- ========================================================= -->
+    <section id="tab-saida" class="tab-panel active">
+      <div class="card route-card">
+        <div class="card-header">
+          <h2>1. Origem e Destino da Transferência</h2>
+          <span class="badge badge-blue">Emissão Nota Saída • TOP 5001</span>
+        </div>
+
+        <div class="route-grid">
+          <div class="route-box origin-box">
+            <span class="route-tag">DE ONDE ESTÁ SAINDO</span>
+            <label for="saidaEmpOrig">Loja / Unidade de Origem</label>
+            <select id="saidaEmpOrig"></select>
+
+            <label for="saidaLocalOrig">Local de Estoque (Origem)</label>
+            <select id="saidaLocalOrig"></select>
+          </div>
+
+          <div class="route-arrow" aria-hidden="true">➔</div>
+
+          <div class="route-box dest-box">
+            <span class="route-tag">PARA ONDE ESTÁ INDO</span>
+            <label for="saidaEmpDest">Loja / Unidade de Destino</label>
+            <select id="saidaEmpDest"></select>
+
+            <label for="saidaResponsavel">Responsável pela Separação</label>
+            <input type="text" id="saidaResponsavel" placeholder="Ex.: João Silva" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="obs-row">
+          <label for="saidaObs">Observação da Nota (opcional)</label>
+          <input type="text" id="saidaObs" placeholder="Ex.: Reposição semanal de loja / Caixa lacrada" autocomplete="off" />
+        </div>
+      </div>
+
+      <!-- ÁREA DE BIPAGEM DE SAÍDA -->
+      <div class="card scanner-card">
+        <div class="card-header">
+          <h2>2. Bipar Produtos para Transferência</h2>
+          <div class="scanner-actions">
+            <label class="toggle-inline">
+              <input type="checkbox" id="saidaModoDireto" />
+              <span>Bip rápido (+1 direto)</span>
+            </label>
+            <button type="button" id="btnAbrirBuscaNomeSaida" class="btn btn-outline btn-sm">
+              Buscar Produto por Nome
+            </button>
+          </div>
+        </div>
+
+        <form id="formScanSaida" class="scan-bar" autocomplete="off">
+          <div class="scan-input-wrap">
+            <label for="inputBarcodeSaida">Código de Barras / Referência / Cód. Sankhya</label>
+            <input
+              type="text"
+              id="inputBarcodeSaida"
+              class="barcode-input"
+              placeholder="Bipe o código de barras aqui e tecle Enter..."
+              autofocus
+            />
+          </div>
+          <button type="submit" id="btnBuscarBarcodeSaida" class="btn btn-primary">
+            Localizar Item
+          </button>
+        </form>
+
+        <!-- CARD DO PRODUTO LOCALIZADO PARA INFORMAR QUANTIDADE -->
+        <div id="saidaProdutoEncontrado" class="found-item-box hidden">
+          <div class="found-item-info">
+            <span class="found-kicker">PRODUTO LOCALIZADO NO SANKHYA</span>
+            <h3 id="saidaProdDescr">—</h3>
+            <div class="found-meta">
+              <span><strong>Cód. Sankhya:</strong> <span id="saidaProdCod">—</span></span>
+              <span><strong>Barras/Ref:</strong> <span id="saidaProdBarra">—</span></span>
+              <span><strong>Unid.:</strong> <span id="saidaProdVol">UN</span></span>
+              <span><strong>Estoque no Local:</strong> <span id="saidaProdEstoque">0</span></span>
+            </div>
+          </div>
+
+          <form id="formConfirmarQtdSaida" class="found-qty-form">
+            <div>
+              <label for="inputQtdSaida">Quantidade a Transferir</label>
+              <input
+                type="number"
+                id="inputQtdSaida"
+                class="qty-big-input"
+                min="0.001"
+                step="any"
+                value="1"
+                required
+              />
+            </div>
+            <div class="found-qty-buttons">
+              <button type="submit" class="btn btn-success">Adicionar à Nota (Enter)</button>
+              <button type="button" id="btnCancelarProdSaida" class="btn btn-ghost">Cancelar</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- LISTA DE ITENS BIPADOS NA SAÍDA -->
+      <div class="card">
+        <div class="card-header">
+          <h2>3. Itens Bipados na Transferência</h2>
+          <div class="summary-pills">
+            <span class="pill">Itens distintos: <strong id="saidaTotalSkus">0</strong></span>
+            <span class="pill">Qtd. total: <strong id="saidaTotalQtd">0</strong></span>
+            <button type="button" id="btnLimparSaida" class="btn btn-ghost btn-sm">Limpar Lista</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Cód.</th>
+                <th>Produto</th>
+                <th>Cód. Barras</th>
+                <th>Estoque Origem</th>
+                <th class="col-qty">Quantidade</th>
+                <th>Un.</th>
+                <th>Ação</th>
+              </tr>
+            </thead>
+            <tbody id="tabelaItensSaida">
+              <tr class="empty-row">
+                <td colspan="7">Nenhum produto bipado ainda. Use o leitor acima para adicionar itens.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="footer-cta">
+          <div>
+            <div class="footer-hint">
+              Ao confirmar, o sistema irá gerar e confirmar a <strong>Nota de Transferência de Estoque (TOP 5001)</strong> no Sankhya.
+            </div>
+            <label class="toggle-inline" style="margin-top:8px">
+              <input type="checkbox" id="saidaAutoImprimir" checked />
+              <span><strong>Abrir tela de impressão da nota (DANFE) automaticamente após emitir</strong></span>
+            </label>
+          </div>
+          <button type="button" id="btnEmitirNotaSaida" class="btn btn-success btn-lg" disabled>
+            OK — Emitir Nota de Transferência
+          </button>
+        </div>
+      </div>
+
+      <!-- RESULTADO EMISSÃO SAÍDA -->
+      <div id="saidaResultadoNota" class="card success-receipt hidden"></div>
+    </section>
+
+    <!-- ========================================================= -->
+    <!-- ABA 2: RECEBIMENTO / CONFERÊNCIA DE ENTRADA               -->
+    <!-- ========================================================= -->
+    <section id="tab-entrada" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>1. Localizar Nota de Transferência Recebida</h2>
+          <span class="badge badge-green">Conferência & Entrada • TOP 5005</span>
+        </div>
+
+        <form id="formBuscarNotaEntrada" class="receive-search-grid" autocomplete="off">
+          <div>
+            <label for="entradaEmpDest">Loja que está Recebendo</label>
+            <select id="entradaEmpDest"></select>
+          </div>
+
+          <div>
+            <label for="entradaLocalDest">Local de Estoque (Entrada)</label>
+            <select id="entradaLocalDest"></select>
+          </div>
+
+          <div>
+            <label for="entradaNumNota">Número da Nota (NUMNOTA ou NUNOTA)</label>
+            <input
+              type="text"
+              id="entradaNumNota"
+              class="barcode-input"
+              placeholder="Ex.: 121757"
+              required
+            />
+          </div>
+
+          <div class="align-end">
+            <button type="submit" id="btnPuxarNota" class="btn btn-primary btn-block">
+              Puxar Itens da Nota
+            </button>
+          </div>
+        </form>
+
+        <div class="obs-row">
+          <label for="entradaResponsavel">Conferente no Recebimento</label>
+          <input type="text" id="entradaResponsavel" placeholder="Nome de quem está conferindo na loja" autocomplete="off" />
+        </div>
+      </div>
+
+      <!-- PAINEL ATIVO DE CONFERÊNCIA DA NOTA -->
+      <div id="painelConferenciaAtiva" class="hidden">
+        <!-- CABEÇALHO DA NOTA CARREGADA -->
+        <div class="card note-summary-card">
+          <div class="note-summary-top">
+            <div>
+              <span class="route-tag">NOTA DE TRANSFERÊNCIA LOCALIZADA</span>
+              <h3 id="confTituloNota">Nota Nº —</h3>
+              <p id="confRotaNota">— ➔ —</p>
+            </div>
+            <div id="confBadgeStatusEntrada"></div>
+          </div>
+
+          <div class="progress-wrap">
+            <div class="progress-labels">
+              <span id="confTextoProgresso">0 de 0 itens com bipagem iniciada</span>
+              <span id="confPercentualProgresso">0%</span>
+            </div>
+            <div class="progress-bar">
+              <div id="confBarraProgresso" class="progress-fill" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- BIPAGEM DO RECEBIMENTO -->
+        <div id="cardScannerEntrada" class="card scanner-card">
+          <div class="card-header">
+            <h2>2. Bipar Itens que Chegaram na Loja</h2>
+            <label class="toggle-inline">
+              <input type="checkbox" id="entradaModoDireto" />
+              <span>Bip rápido (+1 direto)</span>
+            </label>
+          </div>
+
+          <form id="formScanEntrada" class="scan-bar" autocomplete="off">
+            <div class="scan-input-wrap">
+              <label for="inputBarcodeEntrada">Bipe cada item recebido para conferir</label>
+              <input
+                type="text"
+                id="inputBarcodeEntrada"
+                class="barcode-input"
+                placeholder="Bipe o código de barras do produto recebido..."
+              />
+            </div>
+            <button type="submit" class="btn btn-primary">Localizar na Nota</button>
+          </form>
+
+          <!-- PRODUTO BIPADO NO RECEBIMENTO PARA INFORMAR QUANTIDADE -->
+          <div id="entradaProdutoEncontrado" class="found-item-box hidden">
+            <div class="found-item-info">
+              <span id="entradaProdTag" class="found-kicker">ITEM DA NOTA LOCALIZADO</span>
+              <h3 id="entradaProdDescr">—</h3>
+              <div class="found-meta">
+                <span><strong>Cód. Sankhya:</strong> <span id="entradaProdCod">—</span></span>
+                <span><strong>Unidade:</strong> <span id="entradaProdVol">UN</span></span>
+                <span><strong>Já conferido deste item:</strong> <span id="entradaProdJaConf">0</span></span>
+              </div>
+            </div>
+
+            <form id="formConfirmarQtdEntrada" class="found-qty-form">
+              <div>
+                <label for="inputQtdEntrada">Quantidade que Chegou</label>
+                <input
+                  type="number"
+                  id="inputQtdEntrada"
+                  class="qty-big-input"
+                  min="0.001"
+                  step="any"
+                  value="1"
+                  required
+                />
+              </div>
+              <div class="found-qty-buttons">
+                <button type="submit" class="btn btn-success">Confirmar Quantidade (Enter)</button>
+                <button type="button" id="btnCancelarProdEntrada" class="btn btn-ghost">Cancelar</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- BANNER DE RESULTADO DA VERIFICAÇÃO (DIVERGÊNCIA OU 100% OK) -->
+        <div id="bannerVerificacao" class="card verification-banner hidden"></div>
+
+        <!-- TABELA DE ITENS DA NOTA PARA CONFERÊNCIA -->
+        <div class="card">
+          <div class="card-header">
+            <h2>3. Itens da Nota × Quantidade Conferida</h2>
+            <button type="button" id="btnZerarConferencia" class="btn btn-ghost btn-sm">
+              Zerar Contagem
+            </button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Cód.</th>
+                  <th>Produto</th>
+                  <th>Cód. Barras</th>
+                  <th>Un.</th>
+                  <th id="thQtdNota" class="hidden">Qtd. Nota</th>
+                  <th class="col-qty">Qtd. Recebida</th>
+                  <th>Status Conferência</th>
+                  <th>Ação</th>
+                </tr>
+              </thead>
+              <tbody id="tabelaItensEntrada"></tbody>
+            </table>
+          </div>
+
+          <div id="footerRecebimentoAcoes" class="footer-cta">
+            <div class="footer-hint">
+              O sistema verificará se todos os itens foram recebidos <strong>100%</strong>. Se bater 100%, lançará automaticamente a nota de entrada (TOP 5005).
+            </div>
+            <button type="button" id="btnVerificarELancar" class="btn btn-success btn-lg">
+              OK — Verificar 100% e Lançar Nota
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================= -->
+    <!-- ABA 3: DASHBOARD DE NOTAS EMITIDAS X CONFERIDAS           -->
+    <!-- ========================================================= -->
+    <section id="tab-recentes" class="tab-panel">
+      <!-- FILTROS DO DASHBOARD -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Dashboard de Acompanhamento de Transferências</h2>
+            <p class="sub-hint">Monitore todas as notas emitidas (TOP 5001), quais já foram conferidas (TOP 5005) e quais seguem pendentes.</p>
+          </div>
+          <div class="period-shortcuts">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="atalhoPeriodoDash(0)">Hoje</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="atalhoPeriodoDash(7)">7 dias</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="atalhoPeriodoDash(15)">15 dias</button>
+            <button type="button" class="btn btn-ghost btn-sm" onclick="atalhoPeriodoDash(30)">30 dias</button>
+            <button type="button" id="btnAtualizarRecentes" class="btn btn-primary btn-sm">
+              ↻ Atualizar
+            </button>
+          </div>
+        </div>
+
+        <form id="formFiltroDash" class="dash-filters-grid">
+          <div>
+            <label for="dashDtInicio">Data Inicial</label>
+            <input type="date" id="dashDtInicio" />
+          </div>
+          <div>
+            <label for="dashDtFim">Data Final</label>
+            <input type="date" id="dashDtFim" />
+          </div>
+          <div>
+            <label for="dashEmpOrigem">Saindo de (Origem)</label>
+            <select id="dashEmpOrigem">
+              <option value="">Todas as unidades</option>
+            </select>
+          </div>
+          <div>
+            <label for="dashEmpDestino">Indo para (Destino)</label>
+            <select id="dashEmpDestino">
+              <option value="">Todas as lojas</option>
+            </select>
+          </div>
+          <div>
+            <label for="dashStatus">Situação</label>
+            <select id="dashStatus">
+              <option value="TODAS">Todas as notas</option>
+              <option value="NAO_CONFERIDAS">Não Conferidas (Pendentes)</option>
+              <option value="CONFERIDAS">Já Conferidas (Recebidas)</option>
+            </select>
+          </div>
+          <div>
+            <label for="dashBusca">Buscar Nº Nota / NUNOTA</label>
+            <input type="text" id="dashBusca" placeholder="Ex.: 121757" autocomplete="off" />
+          </div>
+        </form>
+      </div>
+
+      <!-- CARDS DE KPIs CLICÁVEIS -->
+      <div class="kpi-grid">
+        <div class="kpi-card kpi-blue" onclick="filtrarStatusRapido('TODAS')" title="Clique para exibir todas as notas">
+          <span class="kpi-label">Notas Emitidas</span>
+          <strong class="kpi-value" id="kpiTotalEmitidas">—</strong>
+          <span class="kpi-sub" id="kpiValorEmitido">R$ 0,00 no período</span>
+        </div>
+
+        <div class="kpi-card kpi-green" onclick="filtrarStatusRapido('CONFERIDAS')" title="Clique para filtrar apenas notas já conferidas">
+          <span class="kpi-label">Já Conferidas (100%)</span>
+          <div class="kpi-inline">
+            <strong class="kpi-value" id="kpiTotalConferidas">—</strong>
+            <span class="badge badge-green" id="kpiPctConferido">0%</span>
+          </div>
+          <span class="kpi-sub" id="kpiValorConferido">R$ 0,00 recebido</span>
+        </div>
+
+        <div class="kpi-card kpi-amber" onclick="filtrarStatusRapido('NAO_CONFERIDAS')" title="Clique para filtrar apenas notas pendentes">
+          <span class="kpi-label">Não Conferidas (Pendentes)</span>
+          <strong class="kpi-value" id="kpiTotalPendentes">—</strong>
+          <span class="kpi-sub" id="kpiValorPendente">R$ 0,00 em trânsito</span>
+        </div>
+
+        <div class="kpi-card kpi-red" onclick="filtrarStatusRapido('ATRASADAS')" title="Clique para ver notas pendentes há 2 dias ou mais">
+          <span class="kpi-label">Pendentes há +2 Dias</span>
+          <strong class="kpi-value" id="kpiTotalAtrasadas">—</strong>
+          <span class="kpi-sub">Atenção prioritária nas lojas</span>
+        </div>
+      </div>
+
+      <!-- RESUMO POR LOJA DESTINO -->
+      <div class="card">
+        <div class="card-header" style="margin-bottom:12px">
+          <h2>Resumo por Loja de Destino</h2>
+          <span class="sub-hint">Clique em uma loja para filtrar suas notas</span>
+        </div>
+        <div id="dashPorLojaGrid" class="store-cards-grid">
+          <p class="sub-hint">Carregando resumo por loja...</p>
+        </div>
+      </div>
+
+      <!-- TABELA DETALHADA DE NOTAS -->
+      <div class="card">
+        <div class="card-header">
+          <h2 id="dashTituloTabela">Relação de Notas de Transferência</h2>
+          <span class="pill">Exibindo: <strong id="dashContadorLinhas">0</strong> nota(s)</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nº Nota</th>
+                <th>NUNOTA Saída</th>
+                <th>Emissão</th>
+                <th>Origem ➔ Destino</th>
+                <th>Vol.</th>
+                <th>Valor</th>
+                <th>Status Conferência</th>
+                <th>Entrada (TOP 5005)</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="tabelaRecentes">
+              <tr class="empty-row">
+                <td colspan="9">Carregando notas do período...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL DETALHES DOS ITENS DE UMA NOTA NO DASHBOARD -->
+  <div id="modalItensNotaDash" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="card-header" style="margin-bottom:4px">
+        <div>
+          <h3 id="modalNotaTitulo">Itens da Nota</h3>
+          <p id="modalNotaSub" class="sub-hint"></p>
+        </div>
+        <button type="button" id="btnFecharModalNotaDash" class="btn btn-ghost btn-sm">✕ Fechar</button>
+      </div>
+      <div id="modalNotaConteudo" class="table-wrap" style="max-height:55vh; overflow-y:auto;"></div>
+      <div id="modalNotaRodape" class="footer-cta" style="margin-top:8px"></div>
+    </div>
+  </div>
+
+  <!-- MODAL DE BUSCA DE PRODUTO POR NOME (AUXILIAR PARA CÓDIGO DE BARRAS ILEGÍVEL) -->
+  <div id="modalBuscaNome" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <h3>Buscar Produto por Descrição / Referência</h3>
+        <button type="button" id="btnFecharModalBusca" class="btn btn-ghost btn-sm">✕ Fechar</button>
+      </div>
+      <form id="formBuscaModal" class="scan-bar" autocomplete="off">
+        <input
+          type="text"
+          id="inputTermoModal"
+          class="barcode-input"
+          placeholder="Digite parte do nome do produto..."
+        />
+        <button type="submit" class="btn btn-primary">Pesquisar</button>
+      </form>
+      <div id="listaResultadosModal" class="modal-results"></div>
+    </div>
+  </div>
+
+  <!-- MODAL DE PRÉ-VISUALIZAÇÃO E IMPRESSÃO DO DANFE OFICIAL -->
+  <div id="modalImpressaoDanfe" class="modal-backdrop hidden">
+    <div class="modal-card modal-danfe">
+      <div class="card-header" style="margin-bottom:4px">
+        <div>
+          <h3 id="modalDanfeTitulo">Impressão da Nota Fiscal (DANFE Oficial)</h3>
+          <p id="modalDanfeSub" class="sub-hint">PDF oficial gerado pelo Sankhya / SEFAZ</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btnImprimirIframeDanfe" class="btn btn-success btn-sm">
+            🖨️ Imprimir DANFE
+          </button>
+          <a id="linkAbrirDanfeNovaAba" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="text-decoration:none">
+            ↗ Nova Aba / Baixar PDF
+          </a>
+          <button type="button" id="btnRomaneioNoModalDanfe" class="btn btn-ghost btn-sm">
+            📋 Romaneio Conferência
+          </button>
+          <button type="button" id="btnFecharModalDanfe" class="btn btn-ghost btn-sm">✕ Fechar</button>
+        </div>
+      </div>
+      <div class="danfe-frame-wrap">
+        <iframe id="iframeDanfePdf" title="Visualização do DANFE"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

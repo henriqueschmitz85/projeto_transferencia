@@ -1,0 +1,1768 @@
+const state = {
+  empresas: [],
+  locais: [],
+  saida: {
+    produtoAtual: null,
+    itens: [],
+  },
+  entrada: {
+    nota: null,
+    recebimentoStatus: null,
+    itensEsperados: [],
+    conferidos: {}, // { [codProd]: number }
+    extras: {}, // { [codProd]: { codProd, descrProd, codVol, codBarra, qtdConferida } }
+    produtoAtual: null,
+    mostrarQtdNota: false,
+    ultimoResultadoVerificacao: null,
+  },
+};
+
+const STORAGE_SAIDA = 'upmais_transf_saida_v1';
+const STORAGE_OPERADOR = 'upmais_transf_operador_v1';
+const STORAGE_AUTH_TOKEN = 'upmais_auth_token_v1';
+const STORAGE_AUTH_USER = 'upmais_auth_user_v1';
+
+state.usuarioLogado = null;
+
+// Feedback sonoro curto via Web Audio API (ótimo para operador com leitor de código de barras)
+function playSound(type = 'ok') {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    if (type === 'ok') {
+      osc.frequency.value = 880;
+      gain.gain.value = 0.08;
+      osc.start();
+      osc.stop(ctx.currentTime + 0.09);
+    } else if (type === 'complete') {
+      osc.frequency.setValueAtTime(660, ctx.currentTime);
+      osc.frequency.setValueAtTime(990, ctx.currentTime + 0.1);
+      gain.gain.value = 0.1;
+      osc.start();
+      osc.stop(ctx.currentTime + 0.24);
+    } else {
+      osc.type = 'sawtooth';
+      osc.frequency.value = 220;
+      gain.gain.value = 0.12;
+      osc.start();
+      osc.stop(ctx.currentTime + 0.28);
+    }
+  } catch (_) {
+    // ignora caso navegador bloqueie áudio
+  }
+}
+
+function showAlert(msg, kind = 'error') {
+  const el = document.getElementById('globalAlert');
+  el.className = `alert alert-${kind}`;
+  el.innerHTML = `
+    <span>${escapeHtml(msg)}</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="hideAlert()">Fechar</button>
+  `;
+  el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+window.hideAlert = function hideAlert() {
+  document.getElementById('globalAlert').classList.add('hidden');
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// Se o usuário abrir o index.html direto pelo Explorer (file://) ou Live Server, aponta para o backend na porta 3045
+const API_BASE =
+  window.location.protocol === 'file:' ||
+  ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+    window.location.port !== '3045')
+    ? 'http://localhost:3045'
+    : '';
+
+function obterTokenSalvo() {
+  return localStorage.getItem(STORAGE_AUTH_TOKEN) || '';
+}
+
+function exibirTelaLogin(mensagemErro = '') {
+  document.getElementById('loginOverlay').classList.remove('hidden');
+  document.getElementById('userHeaderBar').classList.add('hidden');
+  const errBox = document.getElementById('loginErroBox');
+  if (mensagemErro) {
+    errBox.textContent = mensagemErro;
+    errBox.classList.remove('hidden');
+  } else {
+    errBox.classList.add('hidden');
+  }
+  setTimeout(() => document.getElementById('loginUsuario')?.focus(), 50);
+}
+
+function aplicarUsuarioLogadoUI(usuario) {
+  state.usuarioLogado = usuario;
+  document.getElementById('loginOverlay').classList.add('hidden');
+  const headerBar = document.getElementById('userHeaderBar');
+  headerBar.classList.remove('hidden');
+  document.getElementById('userNomeHeader').textContent = `👤 ${usuario.nomeCompleto || usuario.nomeUsu}`;
+
+  const nomeResp = usuario.nomeCompleto || usuario.nomeUsu || '';
+  if (nomeResp) {
+    if (!document.getElementById('saidaResponsavel').value) {
+      document.getElementById('saidaResponsavel').value = nomeResp;
+    }
+    if (!document.getElementById('entradaResponsavel').value) {
+      document.getElementById('entradaResponsavel').value = nomeResp;
+    }
+  }
+}
+
+async function realizarLogout() {
+  localStorage.removeItem(STORAGE_AUTH_TOKEN);
+  localStorage.removeItem(STORAGE_AUTH_USER);
+  state.usuarioLogado = null;
+  document.getElementById('loginSenha').value = '';
+  exibirTelaLogin();
+}
+
+async function apiFetch(url, options = {}) {
+  const fullUrl = url.startsWith('http') ? url : `${API_BASE}${url}`;
+  const token = obterTokenSalvo();
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
+  };
+
+  let res;
+  try {
+    res = await fetch(fullUrl, {
+      ...options,
+      headers,
+    });
+  } catch (_) {
+    throw new Error(
+      API_BASE
+        ? 'Não foi possível conectar ao servidor local (http://localhost:3045). Verifique se o servidor está rodando.'
+        : 'Não foi possível comunicar com o servidor. Verifique sua conexão e tente novamente.'
+    );
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.naoAutenticado) {
+    realizarLogout();
+    throw new Error(data.erro || 'Sessão expirada. Entre novamente com seu usuário do Sankhya.');
+  }
+  if (!res.ok && !data.verificacao) {
+    throw new Error(data.erro || data.mensagem || `Erro HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// ============================================================================
+// NAVEGAÇÃO DE ABAS
+// ============================================================================
+function switchTab(tabName) {
+  hideAlert();
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tabName);
+  });
+  document.querySelectorAll('.tab-panel').forEach((panel) => {
+    panel.classList.toggle('active', panel.id === `tab-${tabName}`);
+  });
+
+  if (tabName === 'saida') {
+    setTimeout(() => document.getElementById('inputBarcodeSaida').focus(), 60);
+  } else if (tabName === 'entrada') {
+    if (state.entrada.nota && !state.entrada.recebimentoStatus?.jaRecebida) {
+      setTimeout(() => document.getElementById('inputBarcodeEntrada').focus(), 60);
+    } else {
+      setTimeout(() => document.getElementById('entradaNumNota').focus(), 60);
+    }
+  } else if (tabName === 'recentes') {
+    carregarRecentes();
+  }
+}
+
+// ============================================================================
+// CARREGAMENTO DE EMPRESAS E LOCAIS DO SANKHYA
+// ============================================================================
+async function inicializarMetadados() {
+  try {
+    const data = await apiFetch('/api/metadata');
+    state.empresas = data.empresas || [];
+    state.locais = data.locais || [];
+
+    const empresasTransf = state.empresas.filter((e) => e.habilitadaTransferencia);
+    const listaEmpresas = empresasTransf.length ? empresasTransf : state.empresas;
+
+    popularSelectEmpresas('saidaEmpOrig', listaEmpresas, 2);
+    popularSelectEmpresas('saidaEmpDest', listaEmpresas, 5);
+    popularSelectEmpresas('entradaEmpDest', listaEmpresas, 5);
+
+    popularSelectFiltroDash('dashEmpOrigem', listaEmpresas, 'Todas as unidades');
+    popularSelectFiltroDash('dashEmpDestino', listaEmpresas, 'Todas as lojas');
+
+    popularSelectLocais('saidaLocalOrig', state.locais, obterLocalPadrao(2));
+    popularSelectLocais('entradaLocalDest', state.locais, obterLocalPadrao(5));
+
+    restaurarRascunhoSaida();
+    restaurarOperador();
+    inicializarDatasDash(15);
+    // Carrega em segundo plano para exibir o contador de notas pendentes no topo
+    carregarRecentes(true);
+  } catch (err) {
+    showAlert(`Erro ao carregar empresas do Sankhya: ${err.message}`, 'error');
+  }
+}
+
+function obterLocalPadrao(codEmp) {
+  const emp = state.empresas.find((e) => e.codEmp === Number(codEmp));
+  return emp?.codLocalPadrao || 101000;
+}
+
+function popularSelectFiltroDash(selectId, empresas, textoTodas) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  sel.innerHTML =
+    `<option value="">${escapeHtml(textoTodas)}</option>` +
+    empresas
+      .map((e) => `<option value="${e.codEmp}">${e.codEmp} - ${escapeHtml(e.nomeFantasia)}</option>`)
+      .join('');
+}
+
+function popularSelectEmpresas(selectId, empresas, valorInicial) {
+  const sel = document.getElementById(selectId);
+  sel.innerHTML = empresas
+    .map(
+      (e) =>
+        `<option value="${e.codEmp}" ${e.codEmp === Number(valorInicial) ? 'selected' : ''}>
+          ${e.codEmp} - ${escapeHtml(e.nomeFantasia)}
+        </option>`
+    )
+    .join('');
+}
+
+function popularSelectLocais(selectId, locais, valorInicial) {
+  const sel = document.getElementById(selectId);
+  sel.innerHTML = locais
+    .map(
+      (l) =>
+        `<option value="${l.codLocal}" ${l.codLocal === Number(valorInicial) ? 'selected' : ''}>
+          ${l.codLocal} - ${escapeHtml(l.descrLocal)}
+        </option>`
+    )
+    .join('');
+}
+
+function salvarRascunhoSaida() {
+  try {
+    localStorage.setItem(
+      STORAGE_SAIDA,
+      JSON.stringify({
+        codEmpOrig: document.getElementById('saidaEmpOrig').value,
+        codLocalOrig: document.getElementById('saidaLocalOrig').value,
+        codEmpDest: document.getElementById('saidaEmpDest').value,
+        itens: state.saida.itens,
+      })
+    );
+  } catch (_) {}
+}
+
+function restaurarRascunhoSaida() {
+  try {
+    const raw = localStorage.getItem(STORAGE_SAIDA);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved.codEmpOrig) document.getElementById('saidaEmpOrig').value = saved.codEmpOrig;
+    if (saved.codLocalOrig) document.getElementById('saidaLocalOrig').value = saved.codLocalOrig;
+    if (saved.codEmpDest) document.getElementById('saidaEmpDest').value = saved.codEmpDest;
+    if (Array.isArray(saved.itens)) {
+      state.saida.itens = saved.itens;
+      renderTabelaSaida();
+    }
+  } catch (_) {}
+}
+
+function restaurarOperador() {
+  const op = localStorage.getItem(STORAGE_OPERADOR) || '';
+  if (op) {
+    document.getElementById('saidaResponsavel').value = op;
+    document.getElementById('entradaResponsavel').value = op;
+  }
+}
+
+// ============================================================================
+// ABA 1: EXPEDIÇÃO (SAÍDA DE MERCADORIA)
+// ============================================================================
+async function processarBipSaida(codigo) {
+  const limpo = String(codigo || '').trim();
+  if (!limpo) return;
+  hideAlert();
+
+  const codEmp = document.getElementById('saidaEmpOrig').value;
+  const codLocal = document.getElementById('saidaLocalOrig').value;
+  const btn = document.getElementById('btnBuscarBarcodeSaida');
+
+  try {
+    btn.disabled = true;
+    btn.textContent = 'Buscando...';
+
+    const data = await apiFetch(
+      `/api/produtos/busca?codigo=${encodeURIComponent(limpo)}&codEmp=${encodeURIComponent(codEmp)}&codLocal=${encodeURIComponent(codLocal)}`
+    );
+
+    if (!data.encontrado || !data.item) {
+      playSound('error');
+      showAlert(`Nenhum produto ativo encontrado no Sankhya para o código "${limpo}".`, 'error');
+      document.getElementById('inputBarcodeSaida').select();
+      return;
+    }
+
+    selecionarProdutoSaida(data.item);
+  } catch (err) {
+    playSound('error');
+    showAlert(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Localizar Item';
+  }
+}
+
+function selecionarProdutoSaida(item) {
+  playSound('ok');
+  document.getElementById('inputBarcodeSaida').value = '';
+
+  const modoDireto = document.getElementById('saidaModoDireto').checked;
+  if (modoDireto) {
+    adicionarItemListaSaida(item, 1);
+    document.getElementById('inputBarcodeSaida').focus();
+    return;
+  }
+
+  state.saida.produtoAtual = item;
+  document.getElementById('saidaProdDescr').textContent = item.descrProd;
+  document.getElementById('saidaProdCod').textContent = item.codProd;
+  document.getElementById('saidaProdBarra').textContent = item.codBarra || '—';
+  document.getElementById('saidaProdVol').textContent = item.codVol || 'UN';
+  document.getElementById('saidaProdEstoque').textContent = `${item.estoqueDisponivel} ${item.codVol || 'UN'}`;
+
+  const box = document.getElementById('saidaProdutoEncontrado');
+  box.classList.remove('hidden');
+
+  const inputQtd = document.getElementById('inputQtdSaida');
+  inputQtd.value = '1';
+  setTimeout(() => {
+    inputQtd.focus();
+    inputQtd.select();
+  }, 30);
+}
+
+function adicionarItemListaSaida(item, qtdInformada) {
+  const qtd = Number(qtdInformada);
+  if (!(qtd > 0)) {
+    showAlert('Informe uma quantidade maior que zero.', 'error');
+    return;
+  }
+
+  const existente = state.saida.itens.find((i) => i.codProd === item.codProd);
+  if (existente) {
+    existente.qtd = Number((existente.qtd + qtd).toFixed(4));
+    existente.estoqueDisponivel = item.estoqueDisponivel;
+  } else {
+    state.saida.itens.unshift({
+      codProd: item.codProd,
+      descrProd: item.descrProd,
+      codBarra: item.codBarra,
+      codVol: item.codVol || 'UN',
+      estoqueDisponivel: item.estoqueDisponivel,
+      vlrUnit: item.vlrUnit,
+      qtd: Number(qtd.toFixed(4)),
+    });
+  }
+
+  state.saida.produtoAtual = null;
+  document.getElementById('saidaProdutoEncontrado').classList.add('hidden');
+  document.getElementById('saidaResultadoNota').classList.add('hidden');
+
+  salvarRascunhoSaida();
+  renderTabelaSaida();
+  document.getElementById('inputBarcodeSaida').focus();
+}
+
+function renderTabelaSaida() {
+  const tbody = document.getElementById('tabelaItensSaida');
+  const itens = state.saida.itens;
+
+  const totalSkus = itens.length;
+  const totalQtd = itens.reduce((acc, i) => acc + Number(i.qtd || 0), 0);
+
+  document.getElementById('saidaTotalSkus').textContent = totalSkus;
+  document.getElementById('saidaTotalQtd').textContent = Number(totalQtd.toFixed(4));
+  document.getElementById('btnEmitirNotaSaida').disabled = totalSkus === 0;
+
+  if (!itens.length) {
+    tbody.innerHTML = `
+      <tr class="empty-row">
+        <td colspan="7">Nenhum produto bipado ainda. Use o leitor acima para adicionar itens.</td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = itens
+    .map((item) => {
+      const semEstoque = item.qtd > item.estoqueDisponivel;
+      return `
+        <tr>
+          <td><strong>${item.codProd}</strong></td>
+          <td>${escapeHtml(item.descrProd)}</td>
+          <td><code>${escapeHtml(item.codBarra || '—')}</code></td>
+          <td>
+            <span class="badge ${semEstoque ? 'badge-amber' : 'badge-green'}">
+              ${item.estoqueDisponivel} ${escapeHtml(item.codVol)}
+            </span>
+          </td>
+          <td>
+            <input
+              type="number"
+              class="inline-qty-input"
+              min="0.001"
+              step="any"
+              value="${item.qtd}"
+              onchange="alterarQtdSaida(${item.codProd}, this.value)"
+            />
+          </td>
+          <td>${escapeHtml(item.codVol)}</td>
+          <td>
+            <button type="button" class="btn-danger-sm" onclick="removerItemSaida(${item.codProd})">
+              Remover
+            </button>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+window.alterarQtdSaida = function alterarQtdSaida(codProd, novoValor) {
+  const qtd = Number(novoValor);
+  if (!(qtd > 0)) {
+    showAlert('A quantidade deve ser maior que zero.', 'error');
+    renderTabelaSaida();
+    return;
+  }
+  const item = state.saida.itens.find((i) => i.codProd === Number(codProd));
+  if (item) {
+    item.qtd = Number(qtd.toFixed(4));
+    salvarRascunhoSaida();
+    renderTabelaSaida();
+  }
+};
+
+window.removerItemSaida = function removerItemSaida(codProd) {
+  state.saida.itens = state.saida.itens.filter((i) => i.codProd !== Number(codProd));
+  salvarRascunhoSaida();
+  renderTabelaSaida();
+};
+
+async function emitirNotaTransferenciaSaida() {
+  hideAlert();
+  const codEmpOrig = Number(document.getElementById('saidaEmpOrig').value);
+  const codLocalOrig = Number(document.getElementById('saidaLocalOrig').value);
+  const codEmpDest = Number(document.getElementById('saidaEmpDest').value);
+  const responsavel = document.getElementById('saidaResponsavel').value.trim();
+  const observacao = document.getElementById('saidaObs').value.trim();
+
+  if (codEmpOrig === codEmpDest) {
+    playSound('error');
+    showAlert('Selecione lojas diferentes para Origem e Destino antes de emitir a nota.', 'error');
+    return;
+  }
+
+  if (!state.saida.itens.length) {
+    showAlert('Adicione pelo menos um item antes de emitir a nota.', 'error');
+    return;
+  }
+
+  const origNome = document.getElementById('saidaEmpOrig').selectedOptions[0]?.textContent.trim();
+  const destNome = document.getElementById('saidaEmpDest').selectedOptions[0]?.textContent.trim();
+  const totalVol = state.saida.itens.reduce((acc, i) => acc + i.qtd, 0);
+
+  const confirmou = window.confirm(
+    `Confirmar emissão da Nota de Transferência no Sankhya (TOP 5001)?\n\n` +
+      `• Saindo de: ${origNome}\n` +
+      `• Indo para: ${destNome}\n` +
+      `• Itens: ${state.saida.itens.length} produto(s) (${totalVol} volumes)`
+  );
+  if (!confirmou) return;
+
+  if (responsavel) localStorage.setItem(STORAGE_OPERADOR, responsavel);
+
+  const btn = document.getElementById('btnEmitirNotaSaida');
+  try {
+    btn.disabled = true;
+    btn.textContent = 'Emitindo Nota no Sankhya...';
+
+    const res = await apiFetch('/api/expedicao/emitir', {
+      method: 'POST',
+      body: JSON.stringify({
+        codEmpOrig,
+        codLocalOrig,
+        codEmpDest,
+        responsavel,
+        observacao,
+        itens: state.saida.itens,
+      }),
+    });
+
+    playSound('complete');
+    state.saida.itens = [];
+    salvarRascunhoSaida();
+    renderTabelaSaida();
+    document.getElementById('saidaObs').value = '';
+
+    const box = document.getElementById('saidaResultadoNota');
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div class="card-header">
+        <h2>✅ Nota de Transferência Emitida no Sankhya!</h2>
+        <span class="badge ${res.confirmada ? 'badge-green' : 'badge-amber'}">
+          ${res.confirmada ? 'Confirmada (STATUS L)' : 'Pendente na Central'}
+        </span>
+      </div>
+      <p>Informe o número abaixo para a equipe de recebimento na loja <strong>${escapeHtml(res.destino)}</strong>:</p>
+      <div class="receipt-grid">
+        <div class="receipt-stat">
+          <small>Número da Nota (NUMNOTA)</small>
+          <strong>${res.numnota || 'Gerado na SEFAZ'}</strong>
+        </div>
+        <div class="receipt-stat">
+          <small>Nro. Único (NUNOTA)</small>
+          <strong>${res.nunota}</strong>
+        </div>
+        <div class="receipt-stat">
+          <small>Rota</small>
+          <strong style="font-size:0.98rem">${escapeHtml(res.origem)} ➔ ${escapeHtml(res.destino)}</strong>
+        </div>
+        <div class="receipt-stat">
+          <small>Valor Transferência</small>
+          <strong>R$ ${Number(res.vlrNota || 0).toFixed(2)}</strong>
+        </div>
+      </div>
+      ${
+        res.avisoConfirmacao
+          ? `<div class="alert alert-info" style="margin-top:12px">Aviso Sankhya na confirmação: ${escapeHtml(res.avisoConfirmacao)}</div>`
+          : ''
+      }
+      <div style="margin-top:16px; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn-success" onclick="abrirImpressaoDanfe(${res.nunota}, '${res.numnota || ''}')">
+          🖨️ Imprimir Nota Fiscal (DANFE PDF)
+        </button>
+        <button type="button" class="btn btn-outline" onclick="imprimirRomaneioConferencia(${res.nunota})">
+          📋 Imprimir Romaneio de Conferência
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="abrirNotaNoRecebimento(${res.numnota || res.nunota}, ${codEmpDest})">
+          Abrir no Recebimento
+        </button>
+      </div>
+    `;
+    box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+    if (document.getElementById('saidaAutoImprimir')?.checked) {
+      abrirImpressaoDanfe(res.nunota, res.numnota || '');
+    }
+  } catch (err) {
+    playSound('error');
+    showAlert(`Falha ao emitir nota de transferência: ${err.message}`, 'error');
+  } finally {
+    btn.disabled = state.saida.itens.length === 0;
+    btn.textContent = 'OK — Emitir Nota de Transferência';
+  }
+}
+
+// ============================================================================
+// ABA 2: RECEBIMENTO E CONFERÊNCIA DE ENTRADA
+// ============================================================================
+window.abrirNotaNoRecebimento = function abrirNotaNoRecebimento(numero, codEmpDestino) {
+  switchTab('entrada');
+  if (codEmpDestino) {
+    document.getElementById('entradaEmpDest').value = String(codEmpDestino);
+    document.getElementById('entradaLocalDest').value = String(obterLocalPadrao(codEmpDestino));
+  }
+  document.getElementById('entradaNumNota').value = String(numero);
+  puxarNotaRecebimento();
+};
+
+async function puxarNotaRecebimento() {
+  hideAlert();
+  const numero = document.getElementById('entradaNumNota').value.trim();
+  const codEmpDestino = document.getElementById('entradaEmpDest').value;
+  if (!numero) return;
+
+  const btn = document.getElementById('btnPuxarNota');
+  try {
+    btn.disabled = true;
+    btn.textContent = 'Buscando Nota...';
+
+    const data = await apiFetch(
+      `/api/recebimento/nota?numero=${encodeURIComponent(numero)}&codEmpDestino=${encodeURIComponent(codEmpDestino)}`
+    );
+
+    state.entrada.nota = data.nota;
+    state.entrada.recebimentoStatus = data.recebimentoStatus;
+    state.entrada.itensEsperados = data.itens || [];
+    state.entrada.conferidos = {};
+    state.entrada.extras = {};
+    state.entrada.produtoAtual = null;
+    state.entrada.mostrarQtdNota = Boolean(data.recebimentoStatus?.jaRecebida);
+    state.entrada.ultimoResultadoVerificacao = null;
+
+    // Ajusta automaticamente a loja destino caso a nota pertença a outra filial destinatária
+    if (
+      data.nota.codEmpDestinoEsperado &&
+      Number(codEmpDestino) !== Number(data.nota.codEmpDestinoEsperado)
+    ) {
+      document.getElementById('entradaEmpDest').value = String(data.nota.codEmpDestinoEsperado);
+      document.getElementById('entradaLocalDest').value = String(data.nota.codLocalDestinoPadrao);
+      showAlert(
+        `Atenção: Esta nota é destinada para "${data.nota.nomeEmpDestinoEsperado}". Ajustamos automaticamente a Loja Recebedora.`,
+        'info'
+      );
+    }
+
+    document.getElementById('painelConferenciaAtiva').classList.remove('hidden');
+    document.getElementById('entradaProdutoEncontrado').classList.add('hidden');
+    document.getElementById('bannerVerificacao').classList.add('hidden');
+
+    document.getElementById('confTituloNota').textContent =
+      `Nota Nº ${data.nota.numnota} (NUNOTA ${data.nota.nunota}) • Emissão: ${data.nota.dtNeg}`;
+    document.getElementById('confRotaNota').textContent =
+      `Saindo de: ${data.nota.nomeEmpOrigem} ➔ Destino: ${data.nota.nomeEmpDestinoEsperado || 'Loja Selecionada'}`;
+
+    const badgeContainer = document.getElementById('confBadgeStatusEntrada');
+    const cardScanner = document.getElementById('cardScannerEntrada');
+    const footerAcoes = document.getElementById('footerRecebimentoAcoes');
+
+    if (data.recebimentoStatus.jaRecebida) {
+      badgeContainer.innerHTML = `
+        <span class="badge badge-green">
+          JÁ RECEBIDA E LANÇADA (NUNOTA Entrada: ${data.recebimentoStatus.nunotaEntradaConfirmada})
+        </span>
+      `;
+      cardScanner.classList.add('hidden');
+      footerAcoes.classList.add('hidden');
+    } else {
+      badgeContainer.innerHTML = `<span class="badge badge-blue">Aguardando Conferência Física</span>`;
+      cardScanner.classList.remove('hidden');
+      footerAcoes.classList.remove('hidden');
+      setTimeout(() => document.getElementById('inputBarcodeEntrada').focus(), 60);
+    }
+
+    renderConferenciaEntrada();
+    playSound('ok');
+  } catch (err) {
+    playSound('error');
+    showAlert(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Puxar Itens da Nota';
+  }
+}
+
+async function processarBipEntrada(codigo) {
+  const limpo = String(codigo || '').trim();
+  if (!limpo || !state.entrada.nota) return;
+  hideAlert();
+
+  const semZeros = limpo.replace(/^0+/, '') || '0';
+
+  // 1. Procura nos itens esperados da nota (instantâneo)
+  const itemNota = state.entrada.itensEsperados.find((it) =>
+    it.codigosAceitos.some((c) => {
+      const cTrim = String(c).trim();
+      return cTrim === limpo || (cTrim.replace(/^0+/, '') || '0') === semZeros;
+    })
+  );
+
+  if (itemNota) {
+    prepararItemBipadoEntrada({
+      codProd: itemNota.codProd,
+      descrProd: itemNota.descrProd,
+      codVol: itemNota.codVol,
+      foraDaNota: false,
+    });
+    return;
+  }
+
+  // 2. Se não está na nota, verifica no Sankhya se é um produto válido enviado por engano
+  try {
+    const codEmp = document.getElementById('entradaEmpDest').value;
+    const data = await apiFetch(
+      `/api/produtos/busca?codigo=${encodeURIComponent(limpo)}&codEmp=${encodeURIComponent(codEmp)}`
+    );
+
+    if (data.encontrado && data.item) {
+      playSound('error');
+      prepararItemBipadoEntrada({
+        codProd: data.item.codProd,
+        descrProd: data.item.descrProd,
+        codVol: data.item.codVol,
+        foraDaNota: true,
+      });
+      return;
+    }
+
+    playSound('error');
+    showAlert(`Código "${limpo}" não pertence a esta nota nem foi encontrado no cadastro de produtos.`, 'error');
+    document.getElementById('inputBarcodeEntrada').select();
+  } catch (err) {
+    playSound('error');
+    showAlert(err.message, 'error');
+  }
+}
+
+function prepararItemBipadoEntrada(prod) {
+  document.getElementById('inputBarcodeEntrada').value = '';
+  const modoDireto = document.getElementById('entradaModoDireto').checked;
+
+  if (modoDireto && !prod.foraDaNota) {
+    playSound('ok');
+    registrarQtdItemEntrada(prod, 1);
+    document.getElementById('inputBarcodeEntrada').focus();
+    return;
+  }
+
+  if (!prod.foraDaNota) playSound('ok');
+
+  state.entrada.produtoAtual = prod;
+  const box = document.getElementById('entradaProdutoEncontrado');
+  box.classList.remove('hidden');
+  box.classList.toggle('extra-warning', Boolean(prod.foraDaNota));
+
+  document.getElementById('entradaProdTag').textContent = prod.foraDaNota
+    ? '⚠️ ATENÇÃO: PRODUTO NÃO CONSTA NESTA NOTA (ITEM EXTRA)'
+    : 'ITEM DA NOTA LOCALIZADO';
+
+  document.getElementById('entradaProdDescr').textContent = prod.descrProd;
+  document.getElementById('entradaProdCod').textContent = prod.codProd;
+  document.getElementById('entradaProdVol').textContent = prod.codVol || 'UN';
+
+  const jaConf = prod.foraDaNota
+    ? state.entrada.extras[prod.codProd]?.qtdConferida || 0
+    : state.entrada.conferidos[prod.codProd] || 0;
+  document.getElementById('entradaProdJaConf').textContent = `${jaConf} ${prod.codVol || 'UN'}`;
+
+  const inputQtd = document.getElementById('inputQtdEntrada');
+  inputQtd.value = '1';
+  setTimeout(() => {
+    inputQtd.focus();
+    inputQtd.select();
+  }, 30);
+}
+
+function registrarQtdItemEntrada(prod, qtdAdicional) {
+  const qtd = Number(qtdAdicional);
+  if (!(qtd > 0)) {
+    showAlert('Informe uma quantidade válida.', 'error');
+    return;
+  }
+
+  if (prod.foraDaNota) {
+    const atual = state.entrada.extras[prod.codProd]?.qtdConferida || 0;
+    state.entrada.extras[prod.codProd] = {
+      codProd: prod.codProd,
+      descrProd: prod.descrProd,
+      codVol: prod.codVol || 'UN',
+      qtdConferida: Number((atual + qtd).toFixed(4)),
+    };
+  } else {
+    const atual = state.entrada.conferidos[prod.codProd] || 0;
+    state.entrada.conferidos[prod.codProd] = Number((atual + qtd).toFixed(4));
+  }
+
+  state.entrada.produtoAtual = null;
+  state.entrada.ultimoResultadoVerificacao = null;
+  document.getElementById('entradaProdutoEncontrado').classList.add('hidden');
+  document.getElementById('bannerVerificacao').classList.add('hidden');
+
+  renderConferenciaEntrada();
+  document.getElementById('inputBarcodeEntrada').focus();
+}
+
+function renderConferenciaEntrada() {
+  const itens = state.entrada.itensEsperados;
+  const conferidos = state.entrada.conferidos;
+  const extras = Object.values(state.entrada.extras).filter((e) => e.qtdConferida > 0);
+  const verif = state.entrada.ultimoResultadoVerificacao;
+  const jaRecebida = state.entrada.recebimentoStatus?.jaRecebida;
+
+  // Atualiza barra de progresso (quantos itens da nota já foram bipados)
+  const qtdItensBipados = itens.filter((i) => (conferidos[i.codProd] || 0) > 0).length;
+  const pct = itens.length ? Math.round((qtdItensBipados / itens.length) * 100) : 0;
+  document.getElementById('confTextoProgresso').textContent = jaRecebida
+    ? `Nota já recebida e confirmada no estoque (${itens.length} itens)`
+    : `${qtdItensBipados} de ${itens.length} item(ns) da nota bipados`;
+  document.getElementById('confPercentualProgresso').textContent = jaRecebida ? '100%' : `${pct}%`;
+  document.getElementById('confBarraProgresso').style.width = jaRecebida ? '100%' : `${pct}%`;
+
+  const mostrarEsperado = state.entrada.mostrarQtdNota || jaRecebida;
+  document.getElementById('thQtdNota').classList.toggle('hidden', !mostrarEsperado);
+
+  const verifMap = new Map();
+  if (verif?.itens) {
+    verif.itens.forEach((vi) => verifMap.set(vi.codProd, vi));
+  }
+
+  const rowsHtml = itens.map((item) => {
+    const qtdConf = jaRecebida ? item.qtdEsperada : conferidos[item.codProd] || 0;
+    const itemVerif = verifMap.get(item.codProd);
+
+    let rowClass = '';
+    let statusBadge = `<span class="badge badge-amber">Aguardando bip</span>`;
+
+    if (jaRecebida) {
+      rowClass = 'row-ok';
+      statusBadge = `<span class="badge badge-green">Recebido 100%</span>`;
+    } else if (itemVerif) {
+      if (itemVerif.status === 'OK') {
+        rowClass = 'row-ok';
+        statusBadge = `<span class="badge badge-green">✓ OK (100%)</span>`;
+      } else if (itemVerif.status === 'NAO_BIPADO') {
+        rowClass = 'row-divergente';
+        statusBadge = `<span class="badge badge-red">Não bipado (Faltam ${item.qtdEsperada})</span>`;
+      } else if (itemVerif.status === 'FALTA') {
+        rowClass = 'row-divergente';
+        statusBadge = `<span class="badge badge-red">Falta (${Math.abs(itemVerif.diferenca)} a menos)</span>`;
+      } else if (itemVerif.status === 'SOBRA') {
+        rowClass = 'row-divergente';
+        statusBadge = `<span class="badge badge-red">Sobra (+${itemVerif.diferenca} a mais)</span>`;
+      }
+    } else if (qtdConf > 0) {
+      statusBadge = `<span class="badge badge-blue">Conferido (${qtdConf} ${escapeHtml(item.codVol)})</span>`;
+    }
+
+    return `
+      <tr class="${rowClass}">
+        <td><strong>${item.codProd}</strong></td>
+        <td>${escapeHtml(item.descrProd)}</td>
+        <td><code>${escapeHtml(item.codBarraPrincipal)}</code></td>
+        <td>${escapeHtml(item.codVol)}</td>
+        ${mostrarEsperado ? `<td><strong>${item.qtdEsperada}</strong></td>` : ''}
+        <td>
+          ${
+            jaRecebida
+              ? `<strong>${qtdConf}</strong>`
+              : `<input
+                  type="number"
+                  class="inline-qty-input"
+                  min="0"
+                  step="any"
+                  value="${qtdConf}"
+                  onchange="ajustarQtdConferida(${item.codProd}, this.value, false)"
+                />`
+          }
+        </td>
+        <td>${statusBadge}</td>
+        <td>
+          ${
+            jaRecebida
+              ? '—'
+              : `<button type="button" class="btn btn-ghost btn-sm" onclick="ajustarQtdConferida(${item.codProd}, 0, false)">
+                  Recontar
+                </button>`
+          }
+        </td>
+      </tr>
+    `;
+  });
+
+  // Renderiza eventuais itens extras (fora da nota)
+  for (const extra of extras) {
+    rowsHtml.push(`
+      <tr class="row-divergente">
+        <td><strong>${extra.codProd}</strong></td>
+        <td>${escapeHtml(extra.descrProd)}</td>
+        <td><span class="badge badge-red">FORA DA NOTA</span></td>
+        <td>${escapeHtml(extra.codVol)}</td>
+        ${mostrarEsperado ? `<td><strong>0</strong></td>` : ''}
+        <td>
+          <input
+            type="number"
+            class="inline-qty-input"
+            min="0"
+            step="any"
+            value="${extra.qtdConferida}"
+            onchange="ajustarQtdConferida(${extra.codProd}, this.value, true)"
+          />
+        </td>
+        <td><span class="badge badge-red">Item não pertence à nota (+${extra.qtdConferida})</span></td>
+        <td>
+          <button type="button" class="btn-danger-sm" onclick="ajustarQtdConferida(${extra.codProd}, 0, true)">
+            Remover
+          </button>
+        </td>
+      </tr>
+    `);
+  }
+
+  document.getElementById('tabelaItensEntrada').innerHTML = rowsHtml.join('');
+}
+
+window.ajustarQtdConferida = function ajustarQtdConferida(codProd, valor, isExtra) {
+  const qtd = Math.max(0, Number(valor || 0));
+  if (isExtra) {
+    if (qtd === 0) delete state.entrada.extras[codProd];
+    else if (state.entrada.extras[codProd]) state.entrada.extras[codProd].qtdConferida = qtd;
+  } else {
+    if (qtd === 0) delete state.entrada.conferidos[codProd];
+    else state.entrada.conferidos[codProd] = Number(qtd.toFixed(4));
+  }
+  state.entrada.ultimoResultadoVerificacao = null;
+  document.getElementById('bannerVerificacao').classList.add('hidden');
+  renderConferenciaEntrada();
+};
+
+async function verificarELancarRecebimento() {
+  if (!state.entrada.nota) return;
+  hideAlert();
+
+  const codEmpDestino = Number(document.getElementById('entradaEmpDest').value);
+  const codLocalDestino = Number(document.getElementById('entradaLocalDest').value);
+  const responsavel = document.getElementById('entradaResponsavel').value.trim();
+
+  if (responsavel) localStorage.setItem(STORAGE_OPERADOR, responsavel);
+
+  const itensConferidos = Object.entries(state.entrada.conferidos).map(([codProd, qtdConferida]) => ({
+    codProd: Number(codProd),
+    qtdConferida: Number(qtdConferida),
+  }));
+  const itensExtras = Object.values(state.entrada.extras);
+
+  const btn = document.getElementById('btnVerificarELancar');
+  const banner = document.getElementById('bannerVerificacao');
+
+  try {
+    btn.disabled = true;
+    btn.textContent = 'Verificando 100% e Lançando...';
+
+    const res = await apiFetch('/api/recebimento/lancar', {
+      method: 'POST',
+      body: JSON.stringify({
+        nunotaSaida: state.entrada.nota.nunota,
+        codEmpDestino,
+        codLocalDestino,
+        responsavel,
+        itensConferidos,
+        itensExtras,
+      }),
+    });
+
+    if (!res.recebido100 || !res.sucesso) {
+      playSound('error');
+      state.entrada.mostrarQtdNota = true;
+      state.entrada.ultimoResultadoVerificacao = res.verificacao;
+      renderConferenciaEntrada();
+
+      const qtdDiv = res.verificacao?.divergencias?.length || 0;
+      banner.className = 'card verification-banner is-error';
+      banner.innerHTML = `
+        <div class="card-header" style="margin-bottom:6px">
+          <h2>❌ Conferência NÃO fechou 100% — Nota NÃO lançada</h2>
+          <span class="badge badge-red">${qtdDiv} divergência(s) encontrada(s)</span>
+        </div>
+        <p>
+          Verifique os itens destacados em vermelho na tabela abaixo (faltas, sobras ou itens não bipados).
+          Reconte os produtos na loja e clique novamente em <strong>OK — Verificar 100% e Lançar Nota</strong>.
+        </p>
+      `;
+      banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    // SUCESSO 100% — NOTA LANÇADA NO SANKHYA!
+    playSound('complete');
+    state.entrada.mostrarQtdNota = true;
+    state.entrada.ultimoResultadoVerificacao = res.verificacao;
+    state.entrada.recebimentoStatus = {
+      jaRecebida: true,
+      nunotaEntradaConfirmada: res.nunotaEntrada,
+    };
+
+    document.getElementById('cardScannerEntrada').classList.add('hidden');
+    document.getElementById('footerRecebimentoAcoes').classList.add('hidden');
+    document.getElementById('confBadgeStatusEntrada').innerHTML = `
+      <span class="badge badge-green">RECEBIDO 100% • ENTRADA LANÇADA (NUNOTA ${res.nunotaEntrada})</span>
+    `;
+
+    renderConferenciaEntrada();
+
+    banner.className = 'card verification-banner is-ok';
+    banner.innerHTML = `
+      <div class="card-header">
+        <h2>✅ OK — Recebido 100%! Nota de Entrada Lançada no Sankhya!</h2>
+        <span class="badge badge-green">TOP 5005 Confirmada</span>
+      </div>
+      <div class="receipt-grid">
+        <div class="receipt-stat">
+          <small>NUNOTA de Entrada (TOP 5005)</small>
+          <strong>${res.nunotaEntrada}</strong>
+        </div>
+        <div class="receipt-stat">
+          <small>Número da Nota</small>
+          <strong>${res.numnota}</strong>
+        </div>
+        <div class="receipt-stat">
+          <small>Status no Sankhya</small>
+          <strong>${res.statusNota === 'L' ? 'Liberada / Estoque Atualizado' : res.statusNota}</strong>
+        </div>
+      </div>
+      ${
+        res.avisoConfirmacao
+          ? `<div class="alert alert-info" style="margin-top:12px">Aviso Sankhya: ${escapeHtml(res.avisoConfirmacao)}</div>`
+          : ''
+      }
+    `;
+    banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (err) {
+    playSound('error');
+    showAlert(`Erro ao verificar/lançar recebimento: ${err.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'OK — Verificar 100% e Lançar Nota';
+  }
+}
+
+// ============================================================================
+// ABA 3: DASHBOARD DE NOTAS EMITIDAS X CONFERIDAS
+// ============================================================================
+state.dashboard = {
+  dados: null,
+  somenteAtrasadas: false,
+};
+
+function formatMoeda(valor) {
+  return Number(valor || 0).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+}
+
+function toIsoInputDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function inicializarDatasDash(diasAtras = 15) {
+  const fim = new Date();
+  const ini = new Date();
+  ini.setDate(fim.getDate() - diasAtras);
+  document.getElementById('dashDtInicio').value = toIsoInputDate(ini);
+  document.getElementById('dashDtFim').value = toIsoInputDate(fim);
+}
+
+window.atalhoPeriodoDash = function atalhoPeriodoDash(diasAtras) {
+  inicializarDatasDash(diasAtras);
+  state.dashboard.somenteAtrasadas = false;
+  carregarRecentes();
+};
+
+window.filtrarStatusRapido = function filtrarStatusRapido(modo) {
+  if (modo === 'ATRASADAS') {
+    document.getElementById('dashStatus').value = 'NAO_CONFERIDAS';
+    state.dashboard.somenteAtrasadas = true;
+  } else {
+    document.getElementById('dashStatus').value = modo;
+    state.dashboard.somenteAtrasadas = false;
+  }
+  renderizarDashboardLocal();
+};
+
+window.filtrarLojaDestinoDash = function filtrarLojaDestinoDash(codEmpDest) {
+  const sel = document.getElementById('dashEmpDestino');
+  sel.value = sel.value === String(codEmpDest) ? '' : String(codEmpDest);
+  carregarRecentes();
+};
+
+async function carregarRecentes(silencioso = false) {
+  const tbody = document.getElementById('tabelaRecentes');
+  if (!silencioso) {
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="9">Consultando notas emitidas e conferências no Sankhya...</td></tr>`;
+  }
+
+  try {
+    const dtInicio = document.getElementById('dashDtInicio')?.value || '';
+    const dtFim = document.getElementById('dashDtFim')?.value || '';
+    const codEmpOrigem = document.getElementById('dashEmpOrigem')?.value || '';
+    const codEmpDestino = document.getElementById('dashEmpDestino')?.value || '';
+
+    const params = new URLSearchParams({
+      dtInicio,
+      dtFim,
+      codEmpOrigem,
+      codEmpDestino,
+      status: 'TODAS',
+    });
+
+    const data = await apiFetch(`/api/dashboard/transferencias?${params.toString()}`);
+    state.dashboard.dados = data;
+
+    // Atualiza pílula de pendentes na barra superior
+    const pillTopo = document.getElementById('badgePendentesTopo');
+    if (pillTopo) {
+      const pend = Number(data.kpis?.totalNaoConferidas || 0);
+      pillTopo.textContent = pend;
+      pillTopo.classList.toggle('hidden', pend === 0);
+    }
+
+    renderizarDashboardLocal();
+  } catch (err) {
+    if (!silencioso) {
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="9">Erro ao carregar dashboard: ${escapeHtml(err.message)}</td></tr>`;
+    }
+  }
+}
+
+function renderizarDashboardLocal() {
+  const data = state.dashboard.dados;
+  if (!data) return;
+
+  const kpis = data.kpis || {};
+  document.getElementById('kpiTotalEmitidas').textContent = kpis.totalEmitidas ?? 0;
+  document.getElementById('kpiValorEmitido').textContent = `${formatMoeda(kpis.valorTotalEmitido)} no período`;
+
+  document.getElementById('kpiTotalConferidas').textContent = kpis.totalConferidas ?? 0;
+  document.getElementById('kpiPctConferido').textContent = `${kpis.percentualConferido ?? 0}%`;
+  document.getElementById('kpiValorConferido').textContent = `${formatMoeda(kpis.valorConferido)} recebido`;
+
+  document.getElementById('kpiTotalPendentes').textContent = kpis.totalNaoConferidas ?? 0;
+  document.getElementById('kpiValorPendente').textContent = `${formatMoeda(kpis.valorNaoConferido)} em trânsito`;
+
+  document.getElementById('kpiTotalAtrasadas').textContent = kpis.atrasadasMais2Dias ?? 0;
+
+  // Cards por Loja Destino
+  const gridLojas = document.getElementById('dashPorLojaGrid');
+  const lojas = data.porLojaDestino || [];
+  if (!lojas.length) {
+    gridLojas.innerHTML = `<p class="sub-hint">Nenhuma nota emitida no período selecionado.</p>`;
+  } else {
+    gridLojas.innerHTML = lojas
+      .map((l) => {
+        const pct = l.emitidas > 0 ? Math.round((l.conferidas / l.emitidas) * 100) : 0;
+        return `
+          <div class="store-stat-card" onclick="filtrarLojaDestinoDash('${l.codEmpDestino || ''}')">
+            <div class="store-stat-header">
+              <strong>${escapeHtml(l.loja)}</strong>
+              <span class="badge ${l.naoConferidas > 0 ? 'badge-amber' : 'badge-green'}">
+                ${l.naoConferidas > 0 ? `${l.naoConferidas} pendente(s)` : '100% em dia'}
+              </span>
+            </div>
+            <div class="store-stat-counts">
+              <span>Conferidas: <strong>${l.conferidas}</strong>/${l.emitidas}</span>
+              <span>Pendente: <strong>${formatMoeda(l.valorPendente)}</strong></span>
+            </div>
+            <div class="progress-bar">
+              <div class="progress-fill" style="width: ${pct}%"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  // Filtra notas localmente por status / atrasadas / busca rápida
+  const statusSel = document.getElementById('dashStatus').value;
+  const termo = document.getElementById('dashBusca').value.trim().toLowerCase();
+
+  const filtradas = (data.notas || []).filter((n) => {
+    if (state.dashboard.somenteAtrasadas) {
+      if (n.conferida || n.diasEmAberto < 2) return false;
+    } else if (statusSel === 'CONFERIDAS' && !n.conferida) {
+      return false;
+    } else if (statusSel === 'NAO_CONFERIDAS' && n.conferida) {
+      return false;
+    }
+
+    if (termo) {
+      const texto = `${n.numnota} ${n.nunota} ${n.nunotaEntrada || ''} ${n.origem} ${n.destino}`.toLowerCase();
+      if (!texto.includes(termo)) return false;
+    }
+    return true;
+  });
+
+  document.getElementById('dashContadorLinhas').textContent = filtradas.length;
+  document.getElementById('dashTituloTabela').textContent = state.dashboard.somenteAtrasadas
+    ? 'Notas Não Conferidas há 2 Dias ou Mais'
+    : statusSel === 'CONFERIDAS'
+      ? 'Notas Já Conferidas e Lançadas'
+      : statusSel === 'NAO_CONFERIDAS'
+        ? 'Notas Não Conferidas (Aguardando Recebimento)'
+        : 'Todas as Notas Emitidas no Período';
+
+  const tbody = document.getElementById('tabelaRecentes');
+  if (!filtradas.length) {
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="9">Nenhuma nota encontrada para o filtro selecionado.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtradas
+    .map((t) => {
+      let badgeStatus = '';
+      if (t.conferida) {
+        badgeStatus = `<span class="badge badge-green">✓ Conferida</span>`;
+      } else if (t.diasEmAberto >= 2) {
+        badgeStatus = `<span class="badge badge-red">⚠ Não Conferida (${t.diasEmAberto} dias)</span>`;
+      } else if (t.diasEmAberto === 1) {
+        badgeStatus = `<span class="badge badge-amber">Não Conferida (Ontem)</span>`;
+      } else {
+        badgeStatus = `<span class="badge badge-amber">Não Conferida (Hoje)</span>`;
+      }
+
+      const infoEntrada = t.conferida
+        ? `<strong>NUNOTA ${t.nunotaEntrada}</strong><div style="font-size:0.76rem;color:#64748b">${escapeHtml(t.dtEntrada || '')}</div>`
+        : t.preNotaPendente
+          ? `<span class="badge badge-blue">Pré-nota ${t.nunotaEntrada}</span>`
+          : `<span style="color:#94a3b8">—</span>`;
+
+      return `
+        <tr class="${t.conferida ? 'row-ok' : t.diasEmAberto >= 2 ? 'row-divergente' : ''}">
+          <td><strong>${t.numnota}</strong></td>
+          <td>${t.nunota}</td>
+          <td>${escapeHtml(t.dtNeg)}</td>
+          <td>
+            <div style="font-size:0.84rem">${escapeHtml(t.origem)}</div>
+            <div style="font-weight:700;color:#0f172a">➔ ${escapeHtml(t.destino)}</div>
+          </td>
+          <td>${t.qtdVol}</td>
+          <td>${formatMoeda(t.vlrNota)}</td>
+          <td>${badgeStatus}</td>
+          <td>${infoEntrada}</td>
+          <td>
+            <div class="dash-actions-cell">
+              <button type="button" class="btn btn-outline btn-sm" onclick="abrirImpressaoDanfe(${t.nunota}, '${t.numnota}')" title="Visualizar e imprimir DANFE oficial">
+                🖨️ DANFE
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="verItensNotaDashboard(${t.nunota})">
+                Itens
+              </button>
+              ${
+                t.conferida
+                  ? ''
+                  : `<button type="button" class="btn btn-primary btn-sm" onclick="abrirNotaNoRecebimento(${t.numnota}, ${t.codEmpDestino || ''})">
+                      Conferir
+                    </button>`
+              }
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+window.verItensNotaDashboard = async function verItensNotaDashboard(nunota) {
+  const modal = document.getElementById('modalItensNotaDash');
+  const conteudo = document.getElementById('modalNotaConteudo');
+  const rodape = document.getElementById('modalNotaRodape');
+  modal.classList.remove('hidden');
+
+  document.getElementById('modalNotaTitulo').textContent = `Carregando Nota NUNOTA ${nunota}...`;
+  document.getElementById('modalNotaSub').textContent = '';
+  conteudo.innerHTML = `<p style="padding:16px;color:#64748b">Consultando itens da nota no Sankhya...</p>`;
+  rodape.innerHTML = '';
+
+  try {
+    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}`);
+    const n = data.nota;
+    const jaRec = data.recebimentoStatus?.jaRecebida;
+
+    document.getElementById('modalNotaTitulo').textContent =
+      `Nota Nº ${n.numnota} (NUNOTA ${n.nunota}) • ${formatMoeda(n.vlrNota)}`;
+    document.getElementById('modalNotaSub').textContent =
+      `Emissão: ${n.dtNeg} • ${n.nomeEmpOrigem} ➔ ${n.nomeEmpDestinoEsperado || 'Destino'}`;
+
+    const rows = (data.itens || [])
+      .map(
+        (it) => `
+        <tr>
+          <td><strong>${it.codProd}</strong></td>
+          <td>${escapeHtml(it.descrProd)}</td>
+          <td><code>${escapeHtml(it.codBarraPrincipal)}</code></td>
+          <td><strong>${it.qtdEsperada} ${escapeHtml(it.codVol)}</strong></td>
+          <td>${formatMoeda(it.vlrUnit)}</td>
+          <td>${formatMoeda(it.vlrTot)}</td>
+        </tr>
+      `
+      )
+      .join('');
+
+    conteudo.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Cód.</th>
+            <th>Produto</th>
+            <th>Cód. Barras</th>
+            <th>Quantidade</th>
+            <th>Vlr. Unit.</th>
+            <th>Total</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+
+    rodape.innerHTML = `
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <button type="button" class="btn btn-success btn-sm" onclick="document.getElementById('modalItensNotaDash').classList.add('hidden'); abrirImpressaoDanfe(${n.nunota}, '${n.numnota}')">
+          🖨️ Imprimir DANFE (PDF)
+        </button>
+        <button type="button" class="btn btn-outline btn-sm" onclick="imprimirRomaneioConferencia(${n.nunota})">
+          📋 Imprimir Romaneio
+        </button>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        ${
+          jaRec
+            ? `<span class="badge badge-green">✓ Já Conferida e Lançada (NUNOTA Entrada: ${data.recebimentoStatus.nunotaEntradaConfirmada})</span>`
+            : `<span class="badge badge-amber">Pendente de Conferência</span>
+               <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('modalItensNotaDash').classList.add('hidden'); abrirNotaNoRecebimento(${n.numnota}, ${n.codEmpDestinoEsperado || ''})">
+                 Conferir Nota
+               </button>`
+        }
+      </div>
+    `;
+  } catch (err) {
+    conteudo.innerHTML = `<p style="padding:16px;color:#dc2626">${escapeHtml(err.message)}</p>`;
+  }
+};
+
+// ============================================================================
+// IMPRESSÃO DO DANFE OFICIAL (PDF SANKHYA) E ROMANEIO DE CONFERÊNCIA
+// ============================================================================
+let nunotaDanfeAtivo = null;
+
+window.abrirImpressaoDanfe = function abrirImpressaoDanfe(nunota, numnota = '') {
+  nunotaDanfeAtivo = Number(nunota);
+  const token = obterTokenSalvo();
+  const urlPdf = `${API_BASE}/api/notas/${encodeURIComponent(nunota)}/danfe?auth=${encodeURIComponent(token)}`;
+
+  document.getElementById('modalDanfeTitulo').textContent = numnota
+    ? `Impressão DANFE — Nota Nº ${numnota} (NUNOTA ${nunota})`
+    : `Impressão DANFE — NUNOTA ${nunota}`;
+  document.getElementById('linkAbrirDanfeNovaAba').href = urlPdf;
+  document.getElementById('iframeDanfePdf').src = urlPdf;
+  document.getElementById('modalImpressaoDanfe').classList.remove('hidden');
+};
+
+// Gerador compacto de código de barras Code-128B em SVG puro (sem dependências externas)
+const CODE128_PATTERNS = [
+  '11011001100','11001101100','11001100110','10010011000','10010001100','10001001100','10011001000','10011000100',
+  '10001100100','11001001000','11001000100','11000100100','10110011100','10011011100','10011001110','10111001100',
+  '10011101100','10011100110','11001110010','11001011100','11001001110','11011100100','11001110100','11101101110',
+  '11101001100','11100101100','11100100110','11101100100','11100110100','11100110010','11011011000','11011000110',
+  '11000110110','10100011000','10001011000','10001000110','10110001000','10001101000','10001100010','11010001000',
+  '11000101000','11000100010','10110111000','10110001110','10001101110','10111011000','10111000110','10001110110',
+  '11101110110','11010001110','11000101110','11011101000','11011100010','11011101110','11101011000','11101000110',
+  '11100010110','11101101000','11101100010','11100011010','11101111010','11001000010','11110001010','10100110000',
+  '10100001100','10010110000','10010000110','10000101100','10000100110','10110010000','10110000100','10011010000',
+  '10011000010','10000110100','10000110010','11000010010','11001010000','11110111010','11000010100','10001111010',
+  '10100111100','10010111100','10010011110','10111100100','10011110100','10011110010','11110100100','11110010100',
+  '11110010010','11011011110','11011110110','11110110110','10101111000','10100011110','10001011110','10111101000',
+  '10111100010','11110101000','11110100010','10111011110','10111101110','11101011110','11110101110','11010000100',
+  '11010010000','11010011100','1100011101011'
+];
+
+function gerarSvgCode128(texto) {
+  const str = String(texto || '').trim();
+  if (!str) return '';
+  let checksum = 104; // Start Code B
+  let bits = CODE128_PATTERNS[104];
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i) - 32;
+    if (code < 0 || code > 94) continue;
+    checksum += code * (i + 1);
+    bits += CODE128_PATTERNS[code];
+  }
+  bits += CODE128_PATTERNS[checksum % 103] + CODE128_PATTERNS[106];
+
+  const barW = 2;
+  const height = 46;
+  const totalW = (bits.length + 20) * barW;
+  let rects = '';
+  for (let i = 0; i < bits.length; i++) {
+    if (bits[i] === '1') {
+      rects += `<rect x="${(i + 10) * barW}" y="0" width="${barW}" height="${height}" fill="#000"/>`;
+    }
+  }
+  return `<svg width="${totalW}" height="${height}" viewBox="0 0 ${totalW} ${height}" xmlns="http://www.w3.org/2000/svg">${rects}</svg>`;
+}
+
+window.imprimirRomaneioConferencia = async function imprimirRomaneioConferencia(nunota) {
+  const win = window.open('', '_blank', 'width=900,height=780');
+  if (!win) {
+    showAlert('Permita pop-ups no navegador para abrir a folha de impressão do Romaneio.', 'error');
+    return;
+  }
+  win.document.write('<p style="font-family:sans-serif;padding:24px">Gerando Romaneio de Conferência...</p>');
+
+  try {
+    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}`);
+    const n = data.nota;
+    const itens = data.itens || [];
+    const totalVolumes = itens.reduce((a, i) => a + Number(i.qtdEsperada || 0), 0);
+    const codigoPrincipal = String(n.numnota || n.nunota);
+    const svgBarcode = gerarSvgCode128(codigoPrincipal);
+
+    const linhasHtml = itens
+      .map(
+        (it, idx) => `
+        <tr>
+          <td style="text-align:center">${idx + 1}</td>
+          <td><strong>${it.codProd}</strong></td>
+          <td>${escapeHtml(it.descrProd)}</td>
+          <td><code>${escapeHtml(it.codBarraPrincipal)}</code></td>
+          <td style="text-align:center">${escapeHtml(it.codVol)}</td>
+          <td style="text-align:right"><strong>${it.qtdEsperada}</strong></td>
+          <td style="width:110px"></td>
+        </tr>
+      `
+      )
+      .join('');
+
+    win.document.open();
+    win.document.write(`
+      <!DOCTYPE html>
+      <html lang="pt-BR">
+      <head>
+        <meta charset="UTF-8" />
+        <title>Romaneio Transferência — Nota ${codigoPrincipal}</title>
+        <style>
+          body { font-family: 'Segoe UI', Arial, sans-serif; color: #111; margin: 24px; font-size: 12px; }
+          .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #000; padding-bottom: 12px; margin-bottom: 14px; }
+          .header h1 { margin: 0 0 4px; font-size: 18px; }
+          .barcode-box { text-align: center; }
+          .barcode-box div { font-weight: 700; font-size: 13px; margin-top: 2px; letter-spacing: 2px; }
+          .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #f8fafc; border: 1px solid #cbd5e1; padding: 12px; border-radius: 6px; margin-bottom: 16px; }
+          table { width: 100%; border-collapse: collapse; margin-bottom: 24px; }
+          th, td { border: 1px solid #94a3b8; padding: 7px 8px; text-align: left; }
+          th { background: #e2e8f0; font-size: 11px; text-transform: uppercase; }
+          .signatures { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; margin-top: 44px; text-align: center; }
+          .sig-line { border-top: 1px solid #000; padding-top: 6px; font-weight: 600; }
+          @media print { .no-print { display: none; } body { margin: 10px; } }
+        </style>
+      </head>
+      <body>
+        <div class="no-print" style="margin-bottom:14px; display:flex; gap:8px;">
+          <button onclick="window.print()" style="padding:10px 18px;background:#15803d;color:#fff;border:none;border-radius:6px;font-weight:700;cursor:pointer;">🖨️ Imprimir Agora</button>
+          <button onclick="window.close()" style="padding:10px 18px;background:#e2e8f0;border:none;border-radius:6px;font-weight:700;cursor:pointer;">Fechar</button>
+        </div>
+
+        <div class="header">
+          <div>
+            <h1>ROMANEIO DE TRANSFERÊNCIA DE ESTOQUE</h1>
+            <div><strong>Nota Nº:</strong> ${n.numnota} &nbsp;|&nbsp; <strong>NUNOTA:</strong> ${n.nunota} &nbsp;|&nbsp; <strong>Emissão:</strong> ${escapeHtml(n.dtNeg)}</div>
+            ${n.chaveNfe ? `<div style="font-size:11px;margin-top:3px"><strong>Chave NF-e:</strong> ${escapeHtml(n.chaveNfe)}</div>` : ''}
+          </div>
+          <div class="barcode-box">
+            ${svgBarcode}
+            <div>NOTA ${escapeHtml(codigoPrincipal)}</div>
+          </div>
+        </div>
+
+        <div class="meta-grid">
+          <div>
+            <div style="font-size:10px;color:#475569;font-weight:700">DE ONDE ESTÁ SAINDO (ORIGEM)</div>
+            <div style="font-size:14px;font-weight:700">${escapeHtml(n.nomeEmpOrigem)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#475569;font-weight:700">PARA ONDE ESTÁ INDO (DESTINO)</div>
+            <div style="font-size:14px;font-weight:700">${escapeHtml(n.nomeEmpDestinoEsperado || 'Loja Destino')}</div>
+          </div>
+          <div><strong>Itens Distintos:</strong> ${itens.length} &nbsp;|&nbsp; <strong>Total Volumes:</strong> ${totalVolumes}</div>
+          <div><strong>Valor Total:</strong> ${formatMoeda(n.vlrNota)}</div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="width:36px;text-align:center">#</th>
+              <th style="width:75px">Cód.</th>
+              <th>Descrição do Produto</th>
+              <th style="width:130px">Cód. Barras</th>
+              <th style="width:45px;text-align:center">Un.</th>
+              <th style="width:80px;text-align:right">Qtd. Enviada</th>
+              <th style="width:110px;text-align:center">Check Loja</th>
+            </tr>
+          </thead>
+          <tbody>${linhasHtml}</tbody>
+        </table>
+
+        ${n.observacao ? `<p><strong>Observações:</strong> ${escapeHtml(n.observacao)}</p>` : ''}
+
+        <div class="signatures">
+          <div class="sig-line">Separação / Expedição (Origem)</div>
+          <div class="sig-line">Motorista / Transporte</div>
+          <div class="sig-line">Conferência / Recebimento (Loja)</div>
+        </div>
+
+        <script>setTimeout(() => window.print(), 350);</script>
+      </body>
+      </html>
+    `);
+    win.document.close();
+  } catch (err) {
+    win.close();
+    showAlert(`Erro ao gerar romaneio: ${err.message}`, 'error');
+  }
+};
+
+// ============================================================================
+// MODAL DE BUSCA POR NOME (AUXILIAR)
+// ============================================================================
+async function pesquisarProdutoModal(termo) {
+  const container = document.getElementById('listaResultadosModal');
+  container.innerHTML = `<p style="color:#64748b">Pesquisando no Sankhya...</p>`;
+  try {
+    const codEmp = document.getElementById('saidaEmpOrig').value;
+    const codLocal = document.getElementById('saidaLocalOrig').value;
+    const data = await apiFetch(
+      `/api/produtos/busca?termo=${encodeURIComponent(termo)}&codEmp=${encodeURIComponent(codEmp)}&codLocal=${encodeURIComponent(codLocal)}`
+    );
+    if (!data.itens?.length) {
+      container.innerHTML = `<p style="color:#dc2626">Nenhum produto encontrado para "${escapeHtml(termo)}".</p>`;
+      return;
+    }
+    container.innerHTML = data.itens
+      .map(
+        (p, idx) => `
+        <div class="modal-item">
+          <div>
+            <strong>${p.codProd} - ${escapeHtml(p.descrProd)}</strong>
+            <div style="font-size:0.8rem; color:#64748b">
+              Barras: ${escapeHtml(p.codBarra || '—')} • Estoque no local: ${p.estoqueDisponivel} ${escapeHtml(p.codVol)}
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-idx="${idx}">Selecionar</button>
+        </div>
+      `
+      )
+      .join('');
+
+    container.querySelectorAll('button[data-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = data.itens[Number(btn.dataset.idx)];
+        document.getElementById('modalBuscaNome').classList.add('hidden');
+        selecionarProdutoSaida(item);
+      });
+    });
+  } catch (err) {
+    container.innerHTML = `<p style="color:#dc2626">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// ============================================================================
+// EVENT LISTENERS
+// ============================================================================
+async function inicializarSessao() {
+  const token = obterTokenSalvo();
+  if (!token) {
+    exibirTelaLogin();
+    return;
+  }
+  try {
+    const me = await apiFetch('/api/auth/me');
+    aplicarUsuarioLogadoUI(me.usuario);
+    await inicializarMetadados();
+  } catch (_) {
+    exibirTelaLogin();
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  inicializarSessao();
+
+  document.getElementById('formLoginSankhya').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const usuario = document.getElementById('loginUsuario').value.trim();
+    const senha = document.getElementById('loginSenha').value;
+    const btn = document.getElementById('btnEntrarLogin');
+    const errBox = document.getElementById('loginErroBox');
+    errBox.classList.add('hidden');
+
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Validando no Sankhya...';
+      const res = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ usuario, senha }),
+      });
+      localStorage.setItem(STORAGE_AUTH_TOKEN, res.token);
+      localStorage.setItem(STORAGE_AUTH_USER, JSON.stringify(res.usuario));
+      document.getElementById('loginSenha').value = '';
+      playSound('complete');
+      aplicarUsuarioLogadoUI(res.usuario);
+      await inicializarMetadados();
+    } catch (err) {
+      playSound('error');
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Entrar no Sistema';
+    }
+  });
+
+  document.getElementById('btnLogout').addEventListener('click', realizarLogout);
+
+  // Abas
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Mudança de Empresa atualiza automaticamente o Local de Estoque padrão
+  document.getElementById('saidaEmpOrig').addEventListener('change', (e) => {
+    document.getElementById('saidaLocalOrig').value = String(obterLocalPadrao(e.target.value));
+    salvarRascunhoSaida();
+  });
+
+  document.getElementById('saidaLocalOrig').addEventListener('change', salvarRascunhoSaida);
+  document.getElementById('saidaEmpDest').addEventListener('change', salvarRascunhoSaida);
+
+  document.getElementById('entradaEmpDest').addEventListener('change', (e) => {
+    document.getElementById('entradaLocalDest').value = String(obterLocalPadrao(e.target.value));
+  });
+
+  // Bipagem de Saída
+  document.getElementById('formScanSaida').addEventListener('submit', (e) => {
+    e.preventDefault();
+    processarBipSaida(document.getElementById('inputBarcodeSaida').value);
+  });
+
+  document.getElementById('formConfirmarQtdSaida').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (state.saida.produtoAtual) {
+      adicionarItemListaSaida(state.saida.produtoAtual, document.getElementById('inputQtdSaida').value);
+    }
+  });
+
+  document.getElementById('btnCancelarProdSaida').addEventListener('click', () => {
+    state.saida.produtoAtual = null;
+    document.getElementById('saidaProdutoEncontrado').classList.add('hidden');
+    document.getElementById('inputBarcodeSaida').focus();
+  });
+
+  document.getElementById('btnLimparSaida').addEventListener('click', () => {
+    if (!state.saida.itens.length) return;
+    if (window.confirm('Deseja limpar todos os itens bipados na saída?')) {
+      state.saida.itens = [];
+      salvarRascunhoSaida();
+      renderTabelaSaida();
+    }
+  });
+
+  document.getElementById('btnEmitirNotaSaida').addEventListener('click', emitirNotaTransferenciaSaida);
+
+  // Recebimento / Conferência de Entrada
+  document.getElementById('formBuscarNotaEntrada').addEventListener('submit', (e) => {
+    e.preventDefault();
+    puxarNotaRecebimento();
+  });
+
+  document.getElementById('formScanEntrada').addEventListener('submit', (e) => {
+    e.preventDefault();
+    processarBipEntrada(document.getElementById('inputBarcodeEntrada').value);
+  });
+
+  document.getElementById('formConfirmarQtdEntrada').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (state.entrada.produtoAtual) {
+      registrarQtdItemEntrada(state.entrada.produtoAtual, document.getElementById('inputQtdEntrada').value);
+    }
+  });
+
+  document.getElementById('btnCancelarProdEntrada').addEventListener('click', () => {
+    state.entrada.produtoAtual = null;
+    document.getElementById('entradaProdutoEncontrado').classList.add('hidden');
+    document.getElementById('inputBarcodeEntrada').focus();
+  });
+
+  document.getElementById('btnZerarConferencia').addEventListener('click', () => {
+    if (state.entrada.recebimentoStatus?.jaRecebida) return;
+    if (window.confirm('Zerar toda a contagem desta nota e recomeçar a bipagem?')) {
+      state.entrada.conferidos = {};
+      state.entrada.extras = {};
+      state.entrada.ultimoResultadoVerificacao = null;
+      document.getElementById('bannerVerificacao').classList.add('hidden');
+      renderConferenciaEntrada();
+      document.getElementById('inputBarcodeEntrada').focus();
+    }
+  });
+
+  document.getElementById('btnVerificarELancar').addEventListener('click', verificarELancarRecebimento);
+
+  // Dashboard / Filtros
+  document.getElementById('btnAtualizarRecentes').addEventListener('click', () => carregarRecentes(false));
+  document.getElementById('dashDtInicio').addEventListener('change', () => carregarRecentes(false));
+  document.getElementById('dashDtFim').addEventListener('change', () => carregarRecentes(false));
+  document.getElementById('dashEmpOrigem').addEventListener('change', () => carregarRecentes(false));
+  document.getElementById('dashEmpDestino').addEventListener('change', () => carregarRecentes(false));
+  document.getElementById('dashStatus').addEventListener('change', () => {
+    state.dashboard.somenteAtrasadas = false;
+    renderizarDashboardLocal();
+  });
+  document.getElementById('dashBusca').addEventListener('input', renderizarDashboardLocal);
+  document.getElementById('formFiltroDash').addEventListener('submit', (e) => {
+    e.preventDefault();
+    carregarRecentes(false);
+  });
+  document.getElementById('btnFecharModalNotaDash').addEventListener('click', () => {
+    document.getElementById('modalItensNotaDash').classList.add('hidden');
+  });
+
+  // Modal de impressão do DANFE PDF
+  document.getElementById('btnFecharModalDanfe').addEventListener('click', () => {
+    document.getElementById('modalImpressaoDanfe').classList.add('hidden');
+    document.getElementById('iframeDanfePdf').src = 'about:blank';
+  });
+
+  document.getElementById('btnImprimirIframeDanfe').addEventListener('click', () => {
+    const iframe = document.getElementById('iframeDanfePdf');
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch (_) {
+      window.open(document.getElementById('linkAbrirDanfeNovaAba').href, '_blank');
+    }
+  });
+
+  document.getElementById('btnRomaneioNoModalDanfe').addEventListener('click', () => {
+    if (nunotaDanfeAtivo) imprimirRomaneioConferencia(nunotaDanfeAtivo);
+  });
+
+  // Modal de busca por nome
+  document.getElementById('btnAbrirBuscaNomeSaida').addEventListener('click', () => {
+    document.getElementById('modalBuscaNome').classList.remove('hidden');
+    document.getElementById('listaResultadosModal').innerHTML = '';
+    document.getElementById('inputTermoModal').value = '';
+    setTimeout(() => document.getElementById('inputTermoModal').focus(), 50);
+  });
+
+  document.getElementById('btnFecharModalBusca').addEventListener('click', () => {
+    document.getElementById('modalBuscaNome').classList.add('hidden');
+    document.getElementById('inputBarcodeSaida').focus();
+  });
+
+  document.getElementById('formBuscaModal').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const termo = document.getElementById('inputTermoModal').value.trim();
+    if (termo.length >= 2) pesquisarProdutoModal(termo);
+  });
+});
