@@ -942,6 +942,27 @@ select:focus {
   background: #dc2626;
 }
 
+.btn-chip-action {
+  background: #334155;
+  color: #e2e8f0;
+  border: none;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-chip-action:hover {
+  background: #475569;
+}
+
+.user-create-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
 @media (max-width: 860px) {
   .route-grid {
     grid-template-columns: 1fr;

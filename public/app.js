@@ -93,8 +93,10 @@ function obterTokenSalvo() {
 }
 
 function exibirTelaLogin(mensagemErro = '') {
+  document.getElementById('trocaSenhaOverlay').classList.add('hidden');
   document.getElementById('loginOverlay').classList.remove('hidden');
   document.getElementById('userHeaderBar').classList.add('hidden');
+  document.getElementById('btnTabUsuarios').classList.add('hidden');
   const errBox = document.getElementById('loginErroBox');
   if (mensagemErro) {
     errBox.textContent = mensagemErro;
@@ -105,21 +107,52 @@ function exibirTelaLogin(mensagemErro = '') {
   setTimeout(() => document.getElementById('loginUsuario')?.focus(), 50);
 }
 
+function exibirTelaTrocaSenha(obrigatorio = true, usuario = null) {
+  state.trocaSenhaObrigatoria = obrigatorio;
+  document.getElementById('loginOverlay').classList.add('hidden');
+  document.getElementById('trocaSenhaOverlay').classList.remove('hidden');
+  document.getElementById('trocaSenhaErroBox').classList.add('hidden');
+
+  document.getElementById('inputSenhaAtualTroca').value = '';
+  document.getElementById('inputNovaSenha').value = '';
+  document.getElementById('inputConfirmarNovaSenha').value = '';
+
+  const nome = usuario?.nomeCompleto || state.usuarioLogado?.nomeCompleto || '';
+  document.getElementById('trocaSenhaTitulo').textContent = obrigatorio
+    ? `Primeiro Acesso${nome ? `, ${nome.split(' ')[0]}` : ''} — Troque sua Senha`
+    : 'Alterar Minha Senha';
+  document.getElementById('trocaSenhaSub').textContent = obrigatorio
+    ? 'Você entrou com uma senha provisória. Crie agora sua senha pessoal (mínimo de 6 caracteres) para liberar o sistema.'
+    : 'Informe sua senha atual e defina a nova senha desejada.';
+
+  document.getElementById('wrapSenhaAtualTroca').classList.toggle('hidden', obrigatorio);
+  document.getElementById('btnCancelarTrocaOpcional').classList.toggle('hidden', obrigatorio);
+  document.getElementById('btnSairNaTroca').classList.toggle('hidden', !obrigatorio);
+
+  setTimeout(() => {
+    const campoFoco = obrigatorio ? 'inputNovaSenha' : 'inputSenhaAtualTroca';
+    document.getElementById(campoFoco)?.focus();
+  }, 50);
+}
+
 function aplicarUsuarioLogadoUI(usuario) {
   state.usuarioLogado = usuario;
   document.getElementById('loginOverlay').classList.add('hidden');
+  document.getElementById('trocaSenhaOverlay').classList.add('hidden');
+
   const headerBar = document.getElementById('userHeaderBar');
   headerBar.classList.remove('hidden');
-  document.getElementById('userNomeHeader').textContent = `👤 ${usuario.nomeCompleto || usuario.nomeUsu}`;
+  const tagPerfil = usuario.perfil === 'GERENTE_REGIONAL' ? ' (Gerente Regional)' : '';
+  document.getElementById('userNomeHeader').textContent =
+    `👤 ${usuario.nomeCompleto || usuario.usuario}${tagPerfil}`;
 
-  const nomeResp = usuario.nomeCompleto || usuario.nomeUsu || '';
+  const isGerente = usuario.perfil === 'GERENTE_REGIONAL';
+  document.getElementById('btnTabUsuarios').classList.toggle('hidden', !isGerente);
+
+  const nomeResp = usuario.nomeCompleto || usuario.usuario || '';
   if (nomeResp) {
-    if (!document.getElementById('saidaResponsavel').value) {
-      document.getElementById('saidaResponsavel').value = nomeResp;
-    }
-    if (!document.getElementById('entradaResponsavel').value) {
-      document.getElementById('entradaResponsavel').value = nomeResp;
-    }
+    document.getElementById('saidaResponsavel').value = nomeResp;
+    document.getElementById('entradaResponsavel').value = nomeResp;
   }
 }
 
@@ -128,6 +161,9 @@ async function realizarLogout() {
   localStorage.removeItem(STORAGE_AUTH_USER);
   state.usuarioLogado = null;
   document.getElementById('loginSenha').value = '';
+  if (document.querySelector('.tab-btn.active')?.dataset.tab === 'usuarios') {
+    switchTab('saida');
+  }
   exibirTelaLogin();
 }
 
@@ -156,7 +192,11 @@ async function apiFetch(url, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && data.naoAutenticado) {
     realizarLogout();
-    throw new Error(data.erro || 'Sessão expirada. Entre novamente com seu usuário do Sankhya.');
+    throw new Error(data.erro || 'Sessão expirada. Entre novamente.');
+  }
+  if (res.status === 403 && data.exigeTrocaSenha) {
+    exibirTelaTrocaSenha(true, state.usuarioLogado);
+    throw new Error(data.erro);
   }
   if (!res.ok && !data.verificacao) {
     throw new Error(data.erro || data.mensagem || `Erro HTTP ${res.status}`);
@@ -186,6 +226,8 @@ function switchTab(tabName) {
     }
   } else if (tabName === 'recentes') {
     carregarRecentes();
+  } else if (tabName === 'usuarios') {
+    carregarUsuariosSistema();
   }
 }
 
@@ -201,15 +243,19 @@ async function inicializarMetadados() {
     const empresasTransf = state.empresas.filter((e) => e.habilitadaTransferencia);
     const listaEmpresas = empresasTransf.length ? empresasTransf : state.empresas;
 
-    popularSelectEmpresas('saidaEmpOrig', listaEmpresas, 2);
-    popularSelectEmpresas('saidaEmpDest', listaEmpresas, 5);
-    popularSelectEmpresas('entradaEmpDest', listaEmpresas, 5);
+    const empPadraoUsu = state.usuarioLogado?.codEmpPadrao || 2;
+    const destInicial = empPadraoUsu === 2 ? 5 : 2;
+
+    popularSelectEmpresas('saidaEmpOrig', listaEmpresas, empPadraoUsu);
+    popularSelectEmpresas('saidaEmpDest', listaEmpresas, destInicial);
+    popularSelectEmpresas('entradaEmpDest', listaEmpresas, empPadraoUsu);
+    popularSelectEmpresas('novoUsuLoja', listaEmpresas, 5);
 
     popularSelectFiltroDash('dashEmpOrigem', listaEmpresas, 'Todas as unidades');
     popularSelectFiltroDash('dashEmpDestino', listaEmpresas, 'Todas as lojas');
 
-    popularSelectLocais('saidaLocalOrig', state.locais, obterLocalPadrao(2));
-    popularSelectLocais('entradaLocalDest', state.locais, obterLocalPadrao(5));
+    popularSelectLocais('saidaLocalOrig', state.locais, obterLocalPadrao(empPadraoUsu));
+    popularSelectLocais('entradaLocalDest', state.locais, obterLocalPadrao(empPadraoUsu));
 
     restaurarRascunhoSaida();
     restaurarOperador();
@@ -1571,6 +1617,183 @@ async function pesquisarProdutoModal(termo) {
 // ============================================================================
 // EVENT LISTENERS
 // ============================================================================
+// ============================================================================
+// ABA 4: GESTÃO DE USUÁRIOS (GERENTE REGIONAL)
+// ============================================================================
+function sugerirLoginPeloNome(nome) {
+  const partes = String(nome || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, '')
+    .trim()
+    .split(/\s+/)
+    .filter((p) => p.length > 2 || !['da', 'de', 'do', 'das', 'dos'].includes(p));
+
+  if (!partes.length) return '';
+  if (partes.length === 1) return partes[0];
+  return `${partes[0]}.${partes[partes.length - 1]}`;
+}
+
+async function carregarUsuariosSistema() {
+  if (state.usuarioLogado?.perfil !== 'GERENTE_REGIONAL') return;
+  const tbody = document.getElementById('tabelaUsuariosSistema');
+  tbody.innerHTML = `<tr class="empty-row"><td colspan="7">Carregando usuários cadastrados...</td></tr>`;
+
+  try {
+    const data = await apiFetch('/api/usuarios');
+    document
+      .getElementById('avisoPersistenciaNuvem')
+      .classList.toggle('hidden', Boolean(data.persistenciaNuvemAtiva));
+
+    if (data.senhaPadraoSugerida && !document.getElementById('novoUsuSenhaPadrao').value) {
+      document.getElementById('novoUsuSenhaPadrao').value = data.senhaPadraoSugerida;
+    }
+
+    const empMap = new Map(state.empresas.map((e) => [e.codEmp, e.nomeFantasia]));
+    const lista = data.usuarios || [];
+
+    tbody.innerHTML = lista
+      .map((u) => {
+        const ehProprio = u.id === state.usuarioLogado?.id;
+        const nomeLoja = empMap.get(Number(u.codEmpPadrao)) || `Empresa ${u.codEmpPadrao || 2}`;
+        return `
+          <tr>
+            <td><strong>${escapeHtml(u.nomeCompleto)}</strong></td>
+            <td><code>${escapeHtml(u.usuario)}</code></td>
+            <td>
+              <span class="badge ${u.perfil === 'GERENTE_REGIONAL' ? 'badge-blue' : 'badge-green'}">
+                ${u.perfil === 'GERENTE_REGIONAL' ? 'Gerente Regional' : 'Operador'}
+              </span>
+            </td>
+            <td>${escapeHtml(nomeLoja)}</td>
+            <td>
+              ${
+                u.precisaTrocarSenha
+                  ? `<span class="badge badge-amber">⏳ Aguardando 1º Acesso</span>`
+                  : `<span class="badge badge-green">✓ Senha Pessoal OK</span>`
+              }
+            </td>
+            <td>
+              ${
+                u.ativo
+                  ? `<span class="badge badge-green">Ativo</span>`
+                  : `<span class="badge badge-red">Bloqueado</span>`
+              }
+            </td>
+            <td>
+              <div class="dash-actions-cell">
+                <button type="button" class="btn btn-outline btn-sm" onclick="resetarSenhaColaborador('${u.id}', '${escapeHtml(u.usuario)}')">
+                  Resetar Senha
+                </button>
+                ${
+                  ehProprio
+                    ? ''
+                    : `<button type="button" class="btn btn-ghost btn-sm" onclick="alternarAtivoColaborador('${u.id}', ${!u.ativo})">
+                        ${u.ativo ? 'Bloquear' : 'Ativar'}
+                      </button>
+                      <button type="button" class="btn-danger-sm" onclick="excluirColaborador('${u.id}', '${escapeHtml(u.nomeCompleto)}')">
+                        Excluir
+                      </button>`
+                }
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="7">Erro: ${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function mostrarResumoCredencial(titulo, loginUsu, senhaProv) {
+  const box = document.getElementById('boxCredencialCriada');
+  box.classList.remove('hidden');
+  const textoCopia = `Acesso Sistema de Transferências UP+\nUsuário: ${loginUsu}\nSenha provisória: ${senhaProv}\n(No primeiro acesso será solicitado criar uma senha pessoal)`;
+  box.innerHTML = `
+    <div class="card-header" style="margin-bottom:8px">
+      <h3>✅ ${escapeHtml(titulo)}</h3>
+      <button type="button" class="btn btn-primary btn-sm" id="btnCopiarCredencial">
+        📋 Copiar Dados de Acesso
+      </button>
+    </div>
+    <p>Envie os dados abaixo para o colaborador. No primeiro login, o sistema exigirá que ele crie uma nova senha:</p>
+    <div class="receipt-grid">
+      <div class="receipt-stat">
+        <small>Usuário</small>
+        <strong>${escapeHtml(loginUsu)}</strong>
+      </div>
+      <div class="receipt-stat">
+        <small>Senha Padrão Provisória</small>
+        <strong>${escapeHtml(senhaProv)}</strong>
+      </div>
+    </div>
+  `;
+  document.getElementById('btnCopiarCredencial').onclick = () => {
+    navigator.clipboard?.writeText(textoCopia);
+    document.getElementById('btnCopiarCredencial').textContent = '✓ Copiado!';
+  };
+}
+
+window.resetarSenhaColaborador = async function resetarSenhaColaborador(userId, loginUsu) {
+  const senhaPadrao = window.prompt(
+    `Definir senha padrão provisória para "${loginUsu}" (ele terá que trocar no próximo login):`,
+    'Mudar@123'
+  );
+  if (!senhaPadrao) return;
+
+  try {
+    const res = await apiFetch('/api/usuarios/resetar-senha', {
+      method: 'POST',
+      body: JSON.stringify({ userId, novaSenhaPadrao: senhaPadrao }),
+    });
+    playSound('complete');
+    mostrarResumoCredencial('Senha Resetada para o Padrão!', res.usuario.usuario, res.senhaProvisoria);
+    carregarUsuariosSistema();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+};
+
+window.alternarAtivoColaborador = async function alternarAtivoColaborador(userId, novoAtivo) {
+  try {
+    await apiFetch('/api/usuarios/status', {
+      method: 'POST',
+      body: JSON.stringify({ userId, ativo: novoAtivo }),
+    });
+    carregarUsuariosSistema();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+};
+
+window.excluirColaborador = async function excluirColaborador(userId, nome) {
+  if (!window.confirm(`Tem certeza que deseja excluir permanentemente o usuário "${nome}"?`)) return;
+  try {
+    await apiFetch('/api/usuarios/excluir', {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    });
+    carregarUsuariosSistema();
+  } catch (err) {
+    showAlert(err.message, 'error');
+  }
+};
+
+// ============================================================================
+// EVENT LISTENERS & SESSÃO INICIAL
+// ============================================================================
+async function processarPosAutenticacao(usuario) {
+  state.usuarioLogado = usuario;
+  if (usuario.precisaTrocarSenha) {
+    exibirTelaTrocaSenha(true, usuario);
+    return;
+  }
+  aplicarUsuarioLogadoUI(usuario);
+  await inicializarMetadados();
+}
+
 async function inicializarSessao() {
   const token = obterTokenSalvo();
   if (!token) {
@@ -1579,8 +1802,7 @@ async function inicializarSessao() {
   }
   try {
     const me = await apiFetch('/api/auth/me');
-    aplicarUsuarioLogadoUI(me.usuario);
-    await inicializarMetadados();
+    await processarPosAutenticacao(me.usuario);
   } catch (_) {
     exibirTelaLogin();
   }
@@ -1599,7 +1821,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     try {
       btn.disabled = true;
-      btn.textContent = 'Validando no Sankhya...';
+      btn.textContent = 'Entrando...';
       const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ usuario, senha }),
@@ -1608,8 +1830,7 @@ document.addEventListener('DOMContentLoaded', () => {
       localStorage.setItem(STORAGE_AUTH_USER, JSON.stringify(res.usuario));
       document.getElementById('loginSenha').value = '';
       playSound('complete');
-      aplicarUsuarioLogadoUI(res.usuario);
-      await inicializarMetadados();
+      await processarPosAutenticacao(res.usuario);
     } catch (err) {
       playSound('error');
       errBox.textContent = err.message;
@@ -1620,7 +1841,122 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  // Troca de senha (1º acesso obrigatório ou voluntária)
+  document.getElementById('formTrocarSenha').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const senhaAtual = document.getElementById('inputSenhaAtualTroca').value;
+    const novaSenha = document.getElementById('inputNovaSenha').value.trim();
+    const confirma = document.getElementById('inputConfirmarNovaSenha').value.trim();
+    const errBox = document.getElementById('trocaSenhaErroBox');
+    const btn = document.getElementById('btnSalvarNovaSenha');
+    errBox.classList.add('hidden');
+
+    if (novaSenha.length < 6) {
+      errBox.textContent = 'A nova senha deve ter no mínimo 6 caracteres.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+    if (novaSenha !== confirma) {
+      errBox.textContent = 'A confirmação de senha não confere com a nova senha.';
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Salvando nova senha...';
+      const eraPrimeiroAcesso = Boolean(state.trocaSenhaObrigatoria);
+
+      const res = await apiFetch('/api/auth/trocar-senha', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(eraPrimeiroAcesso ? {} : { senhaAtual }),
+          novaSenha,
+        }),
+      });
+
+      localStorage.setItem(STORAGE_AUTH_TOKEN, res.token);
+      localStorage.setItem(STORAGE_AUTH_USER, JSON.stringify(res.usuario));
+      playSound('complete');
+
+      aplicarUsuarioLogadoUI(res.usuario);
+      if (eraPrimeiroAcesso) {
+        await inicializarMetadados();
+      } else {
+        showAlert('Sua senha foi atualizada com sucesso!', 'success');
+      }
+    } catch (err) {
+      playSound('error');
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Salvar Nova Senha e Continuar';
+    }
+  });
+
+  document.getElementById('btnAbrirTrocaVoluntaria').addEventListener('click', () => {
+    exibirTelaTrocaSenha(false, state.usuarioLogado);
+  });
+
+  document.getElementById('btnCancelarTrocaOpcional').addEventListener('click', () => {
+    document.getElementById('trocaSenhaOverlay').classList.add('hidden');
+  });
+
+  document.getElementById('btnSairNaTroca').addEventListener('click', realizarLogout);
   document.getElementById('btnLogout').addEventListener('click', realizarLogout);
+
+  // Gestão de Usuários (Gerente Regional)
+  let loginEditadoManualmente = false;
+  document.getElementById('novoUsuLogin').addEventListener('input', () => {
+    loginEditadoManualmente = document.getElementById('novoUsuLogin').value.trim().length > 0;
+  });
+
+  document.getElementById('novoUsuNome').addEventListener('input', (e) => {
+    if (!loginEditadoManualmente) {
+      document.getElementById('novoUsuLogin').value = sugerirLoginPeloNome(e.target.value);
+    }
+  });
+
+  document.getElementById('formCriarUsuario').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('btnSalvarNovoUsuario');
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Cadastrando...';
+
+      const res = await apiFetch('/api/usuarios', {
+        method: 'POST',
+        body: JSON.stringify({
+          nomeCompleto: document.getElementById('novoUsuNome').value.trim(),
+          usuario: document.getElementById('novoUsuLogin').value.trim(),
+          codEmpPadrao: Number(document.getElementById('novoUsuLoja').value),
+          perfil: document.getElementById('novoUsuPerfil').value,
+          senhaPadrao: document.getElementById('novoUsuSenhaPadrao').value.trim(),
+        }),
+      });
+
+      playSound('complete');
+      document.getElementById('novoUsuNome').value = '';
+      document.getElementById('novoUsuLogin').value = '';
+      loginEditadoManualmente = false;
+
+      mostrarResumoCredencial(
+        `Usuário "${res.usuario.nomeCompleto}" cadastrado com sucesso!`,
+        res.usuario.usuario,
+        res.senhaInicialDefinida
+      );
+      carregarUsuariosSistema();
+    } catch (err) {
+      playSound('error');
+      showAlert(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '+ Cadastrar Usuário';
+    }
+  });
+
+  document.getElementById('btnRecarregarUsuarios').addEventListener('click', carregarUsuariosSistema);
 
   // Abas
   document.querySelectorAll('.tab-btn').forEach((btn) => {

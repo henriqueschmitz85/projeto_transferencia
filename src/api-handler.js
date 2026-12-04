@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const sankhya = require('./sankhya');
 const auth = require('./auth');
+const userStore = require('./user-store');
 
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'upmais-data')
@@ -75,15 +76,15 @@ function readJsonBody(req) {
   });
 }
 
-function extrairSessao(req, searchParams) {
+function extrairTokenBruto(req, searchParams) {
   const authHeader = req.headers.authorization || req.headers.Authorization || '';
-  let token = '';
   if (authHeader.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
-  } else if (searchParams.get('auth')) {
-    token = searchParams.get('auth').trim();
+    return authHeader.slice(7).trim();
   }
-  return auth.verificarTokenSessao(token);
+  if (searchParams.get('auth')) {
+    return searchParams.get('auth').trim();
+  }
+  return '';
 }
 
 async function handleApiRequest(req, res) {
@@ -95,18 +96,18 @@ async function handleApiRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const { searchParams } = url;
 
-  // Compatibilidade com rewrites da Vercel (?__api_path=...) e chamadas diretas (/api/...)
   const rewrittenSubpath = searchParams.get('__api_path');
   const pathname = rewrittenSubpath
     ? `/api/${rewrittenSubpath.replace(/^\/+/, '')}`
     : url.pathname;
 
   try {
-    // Rotas públicas
+    // 1. Rotas públicas
     if (pathname === '/api/health' && req.method === 'GET') {
       return sendJson(res, 200, {
         ok: true,
         region: process.env.VERCEL_REGION || 'local',
+        persistenciaUsuariosNuvem: userStore.isPersistentCloudConfigured(),
         envCheck: {
           CLIENT_ID: Boolean(process.env.CLIENT_ID),
           CLIENT_SECRET: Boolean(process.env.CLIENT_SECRET),
@@ -118,7 +119,7 @@ async function handleApiRequest(req, res) {
 
     if (pathname === '/api/auth/login' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const usuario = await sankhya.autenticarUsuarioSankhya({
+      const usuario = await userStore.autenticarLoginLocal({
         usuario: body.usuario,
         senha: body.senha,
       });
@@ -126,19 +127,101 @@ async function handleApiRequest(req, res) {
       return sendJson(res, 200, { token, usuario });
     }
 
-    // Todas as demais rotas /api/* exigem usuário autenticado no Sankhya
-    const sessao = extrairSessao(req, searchParams);
-    if (!sessao) {
+    // 2. Validação de sessão autenticada
+    const tokenPayload = auth.verificarTokenSessao(extrairTokenBruto(req, searchParams));
+    if (!tokenPayload) {
       return sendJson(res, 401, {
-        erro: 'Sessão expirada ou não autenticada. Faça login com seu usuário do Sankhya.',
+        erro: 'Sessão expirada ou não autenticada. Faça login novamente.',
+        naoAutenticado: true,
+      });
+    }
+
+    const usuarioAtual = await userStore.buscarUsuarioPorId(tokenPayload.id);
+    if (!usuarioAtual || !usuarioAtual.ativo) {
+      return sendJson(res, 401, {
+        erro: 'Usuário inativo ou não encontrado. Procure a Gerente Regional.',
         naoAutenticado: true,
       });
     }
 
     if (pathname === '/api/auth/me' && req.method === 'GET') {
-      return sendJson(res, 200, { usuario: sessao });
+      return sendJson(res, 200, { usuario: usuarioAtual });
     }
 
+    if (pathname === '/api/auth/trocar-senha' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const atualizado = await userStore.trocarPropriaSenha({
+        userId: usuarioAtual.id,
+        senhaAtual: body.senhaAtual,
+        novaSenha: body.novaSenha,
+      });
+      const novoToken = auth.criarTokenSessao(atualizado);
+      return sendJson(res, 200, { token: novoToken, usuario: atualizado });
+    }
+
+    // 3. Bloqueia uso do sistema enquanto não concluir a troca obrigatória de senha do 1º acesso
+    if (usuarioAtual.precisaTrocarSenha) {
+      return sendJson(res, 403, {
+        erro: 'É obrigatório definir uma nova senha pessoal no primeiro acesso antes de utilizar o sistema.',
+        exigeTrocaSenha: true,
+      });
+    }
+
+    // 4. Rotas exclusivas da Gerente Regional (Gestão de Usuários)
+    if (pathname.startsWith('/api/usuarios')) {
+      if (usuarioAtual.perfil !== 'GERENTE_REGIONAL') {
+        return sendJson(res, 403, {
+          erro: 'Acesso restrito à Gerente Regional.',
+        });
+      }
+
+      if (pathname === '/api/usuarios' && req.method === 'GET') {
+        const dados = await userStore.listarUsuarios();
+        return sendJson(res, 200, dados);
+      }
+
+      if (pathname === '/api/usuarios' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const criado = await userStore.criarUsuario({
+          usuario: body.usuario,
+          nomeCompleto: body.nomeCompleto,
+          perfil: body.perfil,
+          codEmpPadrao: body.codEmpPadrao,
+          senhaPadrao: body.senhaPadrao,
+        });
+        return sendJson(res, 201, criado);
+      }
+
+      if (pathname === '/api/usuarios/resetar-senha' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const resReset = await userStore.resetarSenhaUsuario({
+          targetUserId: body.userId,
+          novaSenhaPadrao: body.novaSenhaPadrao,
+        });
+        return sendJson(res, 200, resReset);
+      }
+
+      if (pathname === '/api/usuarios/status' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const atualizado = await userStore.alterarStatusAtivoUsuario({
+          targetUserId: body.userId,
+          ativo: body.ativo,
+          solicitanteId: usuarioAtual.id,
+        });
+        return sendJson(res, 200, { usuario: atualizado });
+      }
+
+      if (pathname === '/api/usuarios/excluir' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const resultado = await userStore.excluirUsuario({
+          targetUserId: body.userId,
+          solicitanteId: usuarioAtual.id,
+        });
+        return sendJson(res, 200, resultado);
+      }
+    }
+
+    // 5. Rotas operacionais integradas ao Sankhya
     if (pathname === '/api/metadata' && req.method === 'GET') {
       const data = await sankhya.getMetadata();
       return sendJson(res, 200, data);
@@ -156,7 +239,7 @@ async function handleApiRequest(req, res) {
     if (pathname === '/api/expedicao/emitir' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const responsavelFinal =
-        (body.responsavel || '').trim() || sessao.nomeCompleto || sessao.nomeUsu;
+        (body.responsavel || '').trim() || usuarioAtual.nomeCompleto || usuarioAtual.usuario;
       const resultado = await sankhya.emitirNotaSaida({
         ...body,
         responsavel: responsavelFinal,
@@ -167,7 +250,7 @@ async function handleApiRequest(req, res) {
         numnota: resultado.numnota,
         origem: resultado.origem,
         destino: resultado.destino,
-        usuarioSankhya: sessao.nomeUsu,
+        loginSistema: usuarioAtual.usuario,
         responsavel: responsavelFinal,
         qtdItens: Array.isArray(body.itens) ? body.itens.length : 0,
       });
@@ -198,7 +281,7 @@ async function handleApiRequest(req, res) {
     if (pathname === '/api/recebimento/lancar' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const responsavelFinal =
-        (body.responsavel || '').trim() || sessao.nomeCompleto || sessao.nomeUsu;
+        (body.responsavel || '').trim() || usuarioAtual.nomeCompleto || usuarioAtual.usuario;
       const resultado = await sankhya.lancarNotaEntrada({
         ...body,
         responsavel: responsavelFinal,
@@ -210,7 +293,7 @@ async function handleApiRequest(req, res) {
           nunotaEntrada: resultado.nunotaEntrada,
           numnota: resultado.numnota,
           codEmpDestino: body.codEmpDestino,
-          usuarioSankhya: sessao.nomeUsu,
+          loginSistema: usuarioAtual.usuario,
           responsavel: responsavelFinal,
         });
       }

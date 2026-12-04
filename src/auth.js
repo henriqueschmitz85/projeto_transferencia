@@ -23,10 +23,12 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 horas
 
 function criarTokenSessao(usuario) {
   const payload = {
-    codUsu: usuario.codUsu,
-    nomeUsu: usuario.nomeUsu,
+    id: usuario.id,
+    usuario: usuario.usuario,
     nomeCompleto: usuario.nomeCompleto,
-    codEmp: usuario.codEmp,
+    perfil: usuario.perfil || 'OPERADOR',
+    codEmpPadrao: usuario.codEmpPadrao || 2,
+    precisaTrocarSenha: Boolean(usuario.precisaTrocarSenha),
     exp: Date.now() + SESSION_TTL_MS,
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -55,7 +57,7 @@ function verificarTokenSessao(token) {
 
   try {
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-    if (!payload.exp || Date.now() > payload.exp) return null;
+    if (!payload.exp || Date.now() > payload.exp || !payload.id) return null;
     return payload;
   } catch (_) {
     return null;

@@ -7,14 +7,14 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- TELA DE LOGIN INTEGRADA AO SANKHYA -->
+  <!-- TELA DE LOGIN DO SISTEMA -->
   <div id="loginOverlay" class="login-overlay">
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-badge">UP+</div>
         <div>
           <h2>Acesso ao Sistema de Transferências</h2>
-          <p>Entre com seu mesmo usuário e senha do Sankhya ERP</p>
+          <p>Informe seu usuário e senha cadastrados</p>
         </div>
       </div>
 
@@ -22,21 +22,21 @@
 
       <form id="formLoginSankhya" class="login-form">
         <div>
-          <label for="loginUsuario">Usuário do Sankhya</label>
+          <label for="loginUsuario">Usuário</label>
           <input
             type="text"
             id="loginUsuario"
-            placeholder="Ex.: SUP ou seu login Sankhya"
+            placeholder="Ex.: maria.souza"
             autocomplete="username"
             required
           />
         </div>
         <div>
-          <label for="loginSenha">Senha do Sankhya</label>
+          <label for="loginSenha">Senha</label>
           <input
             type="password"
             id="loginSenha"
-            placeholder="Digite sua senha do Sankhya"
+            placeholder="Digite sua senha"
             autocomplete="current-password"
             required
           />
@@ -44,6 +44,59 @@
         <button type="submit" id="btnEntrarLogin" class="btn btn-primary btn-lg btn-block">
           Entrar no Sistema
         </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- TELA DE TROCA DE SENHA (OBRIGATÓRIA NO 1º ACESSO OU OPCIONAL PELO TOPO) -->
+  <div id="trocaSenhaOverlay" class="login-overlay hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge" style="background:linear-gradient(135deg,#d97706,#f59e0b)">🔑</div>
+        <div>
+          <h2 id="trocaSenhaTitulo">Primeiro Acesso — Troque sua Senha</h2>
+          <p id="trocaSenhaSub">Por segurança, crie uma nova senha pessoal (mínimo 6 caracteres) para substituir a senha padrão.</p>
+        </div>
+      </div>
+
+      <div id="trocaSenhaErroBox" class="alert alert-error hidden" style="margin-bottom:14px"></div>
+
+      <form id="formTrocarSenha" class="login-form">
+        <div id="wrapSenhaAtualTroca" class="hidden">
+          <label for="inputSenhaAtualTroca">Senha Atual</label>
+          <input type="password" id="inputSenhaAtualTroca" placeholder="Digite sua senha atual" />
+        </div>
+        <div>
+          <label for="inputNovaSenha">Nova Senha Pessoal</label>
+          <input
+            type="password"
+            id="inputNovaSenha"
+            placeholder="Mínimo de 6 caracteres"
+            minlength="6"
+            required
+          />
+        </div>
+        <div>
+          <label for="inputConfirmarNovaSenha">Confirmar Nova Senha</label>
+          <input
+            type="password"
+            id="inputConfirmarNovaSenha"
+            placeholder="Repita a nova senha"
+            minlength="6"
+            required
+          />
+        </div>
+        <button type="submit" id="btnSalvarNovaSenha" class="btn btn-success btn-lg btn-block">
+          Salvar Nova Senha e Continuar
+        </button>
+        <div style="display:flex; justify-content:space-between; gap:10px;">
+          <button type="button" id="btnCancelarTrocaOpcional" class="btn btn-ghost btn-sm btn-block hidden">
+            Cancelar
+          </button>
+          <button type="button" id="btnSairNaTroca" class="btn btn-ghost btn-sm btn-block">
+            Sair da Conta
+          </button>
+        </div>
       </form>
     </div>
   </div>
@@ -72,10 +125,14 @@
           Dashboard de Notas
           <span id="badgePendentesTopo" class="nav-alert-pill hidden">0</span>
         </button>
+        <button id="btnTabUsuarios" class="tab-btn hidden" data-tab="usuarios" type="button">
+          👥 Usuários
+        </button>
       </nav>
 
       <div id="userHeaderBar" class="user-chip hidden">
         <span id="userNomeHeader">Usuário</span>
+        <button type="button" id="btnAbrirTrocaVoluntaria" class="btn-chip-action" title="Alterar minha senha">Senha</button>
         <button type="button" id="btnLogout" class="btn-logout">Sair</button>
       </div>
     </div>
@@ -530,6 +587,96 @@
             <tbody id="tabelaRecentes">
               <tr class="empty-row">
                 <td colspan="9">Carregando notas do período...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================= -->
+    <!-- ABA 4: GESTÃO DE USUÁRIOS (EXCLUSIVA GERENTE REGIONAL)    -->
+    <!-- ========================================================= -->
+    <section id="tab-usuarios" class="tab-panel">
+      <div id="avisoPersistenciaNuvem" class="alert alert-info hidden">
+        <div>
+          <strong>💡 Importante para salvar usuários permanentemente na Vercel:</strong><br />
+          No painel do seu projeto na Vercel, clique na aba <strong>Storage ➔ Create Database ➔ Upstash (Serverless Redis)</strong> (gratuito) e conecte ao projeto. Assim os usuários cadastrados ficam gravados de forma definitiva na nuvem!
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Cadastrar Novo Usuário</h2>
+            <p class="sub-hint">O usuário entrará com a senha padrão definida abaixo e será obrigado a criar uma senha pessoal logo no primeiro acesso.</p>
+          </div>
+          <span class="badge badge-blue">Exclusivo Gerente Regional</span>
+        </div>
+
+        <form id="formCriarUsuario" class="user-create-grid" autocomplete="off">
+          <div>
+            <label for="novoUsuNome">Nome Completo do Colaborador</label>
+            <input type="text" id="novoUsuNome" placeholder="Ex.: Maria Eduarda Silva" required />
+          </div>
+
+          <div>
+            <label for="novoUsuLogin">Login de Acesso</label>
+            <input type="text" id="novoUsuLogin" placeholder="Ex.: maria.silva" required />
+          </div>
+
+          <div>
+            <label for="novoUsuLoja">Loja / Unidade Padrão</label>
+            <select id="novoUsuLoja"></select>
+          </div>
+
+          <div>
+            <label for="novoUsuPerfil">Perfil</label>
+            <select id="novoUsuPerfil">
+              <option value="OPERADOR">Operador / Conferente</option>
+              <option value="GERENTE_REGIONAL">Gerente Regional (Cadastra usuários)</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="novoUsuSenhaPadrao">Senha Padrão Inicial</label>
+            <input type="text" id="novoUsuSenhaPadrao" value="Mudar@123" required />
+          </div>
+
+          <div class="align-end">
+            <button type="submit" id="btnSalvarNovoUsuario" class="btn btn-success btn-block">
+              + Cadastrar Usuário
+            </button>
+          </div>
+        </form>
+
+        <div id="boxCredencialCriada" class="card success-receipt hidden" style="margin-top:16px"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Usuários Cadastrados no Sistema</h2>
+          <button type="button" id="btnRecarregarUsuarios" class="btn btn-outline btn-sm">
+            ↻ Atualizar Lista
+          </button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nome Completo</th>
+                <th>Login</th>
+                <th>Perfil</th>
+                <th>Loja Padrão</th>
+                <th>Troca de Senha</th>
+                <th>Status</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="tabelaUsuariosSistema">
+              <tr class="empty-row">
+                <td colspan="7">Carregando usuários...</td>
               </tr>
             </tbody>
           </table>
