@@ -1,41 +1,78 @@
 const fs = require('fs');
 const os = require('os');
+const net = require('net');
+const tls = require('tls');
 const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
 
 const REDIS_KEY = 'upmais:transferencia:usuarios:v1';
-const SENHA_PADRAO_NOVOS_USUARIOS = process.env.DEFAULT_USER_PASSWORD || 'Mudar@123';
+const SENHA_PADRAO_NOVOS_USUARIOS = (process.env.DEFAULT_USER_PASSWORD || 'Mudar@123').trim();
 const GERENTE_LOGIN_INICIAL = (process.env.ADMIN_USER || 'gerente.regional').toLowerCase().trim();
-const GERENTE_SENHA_INICIAL = process.env.ADMIN_INITIAL_PASSWORD || 'Gerente@2026';
+const GERENTE_SENHA_INICIAL = (process.env.ADMIN_INITIAL_PASSWORD || 'Gerente@2026').trim();
 
 const LOCAL_FILE = process.env.VERCEL
   ? path.join(os.tmpdir(), 'upmais-usuarios.json')
   : path.join(__dirname, '..', 'data', 'usuarios.json');
 
-function getRedisConfig() {
-  const url = (
-    process.env.KV_REST_API_URL ||
-    process.env.UPSTASH_REDIS_REST_URL ||
-    ''
-  ).trim();
-  const token = (
-    process.env.KV_REST_API_TOKEN ||
-    process.env.UPSTASH_REDIS_REST_TOKEN ||
-    ''
-  ).trim();
-  if (url && token) return { url: url.replace(/\/+$/, ''), token };
+/**
+ * Detecta automaticamente credenciais REST do Upstash / Vercel KV
+ * mesmo quando a Vercel adiciona prefixo customizado (ex: STORAGE_KV_REST_API_URL).
+ */
+function getRestRedisConfig() {
+  const directUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
+  const directToken = (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  if (directUrl && directToken) {
+    return { url: directUrl.replace(/\/+$/, ''), token: directToken };
+  }
+
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!val) continue;
+    if (key.endsWith('_KV_REST_API_URL')) {
+      const prefix = key.slice(0, -'_KV_REST_API_URL'.length);
+      const tok = process.env[`${prefix}_KV_REST_API_TOKEN`];
+      if (tok) return { url: val.trim().replace(/\/+$/, ''), token: tok.trim() };
+    }
+    if (key.endsWith('_REDIS_REST_URL')) {
+      const prefix = key.slice(0, -'_REDIS_REST_URL'.length);
+      const tok = process.env[`${prefix}_REDIS_REST_TOKEN`];
+      if (tok) return { url: val.trim().replace(/\/+$/, ''), token: tok.trim() };
+    }
+  }
   return null;
 }
 
-function isPersistentCloudConfigured() {
-  if (!process.env.VERCEL) return true;
-  return Boolean(getRedisConfig());
+/**
+ * Detecta automaticamente URL TCP/TLS de Redis (ex: REDIS_URL, KV_URL, STORAGE_REDIS_URL)
+ * usado pelo Redis Cloud / Vercel Marketplace Redis.
+ */
+function getTcpRedisUrl() {
+  const direct = (process.env.REDIS_URL || process.env.KV_URL || '').trim();
+  if (direct && /^rediss?:\/\//i.test(direct)) return direct;
+
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!val) continue;
+    if ((key.endsWith('_REDIS_URL') || key.endsWith('_KV_URL')) && /^rediss?:\/\//i.test(val.trim())) {
+      return val.trim();
+    }
+  }
+  return null;
 }
 
-function redisCommand(cmdArray) {
-  const cfg = getRedisConfig();
-  if (!cfg) return Promise.reject(new Error('Redis não configurado.'));
+function getStorageDriverInfo() {
+  if (getRestRedisConfig()) return { driver: 'upstash-rest', persistent: true };
+  if (getTcpRedisUrl()) return { driver: 'redis-tcp', persistent: true };
+  if (!process.env.VERCEL) return { driver: 'local-file', persistent: true };
+  return { driver: 'vercel-tmp-ephemeral', persistent: false };
+}
+
+function isPersistentCloudConfigured() {
+  return getStorageDriverInfo().persistent;
+}
+
+function restRedisCommand(cmdArray) {
+  const cfg = getRestRedisConfig();
+  if (!cfg) return Promise.reject(new Error('REST Redis não configurado.'));
 
   return new Promise((resolve, reject) => {
     const parsedUrl = new URL(cfg.url);
@@ -59,7 +96,7 @@ function redisCommand(cmdArray) {
           try {
             const data = JSON.parse(raw);
             if (res.statusCode >= 400 || data.error) {
-              return reject(new Error(data.error || `Erro Redis HTTP ${res.statusCode}`));
+              return reject(new Error(data.error || `Erro Redis REST HTTP ${res.statusCode}`));
             }
             resolve(data.result);
           } catch (e) {
@@ -74,16 +111,169 @@ function redisCommand(cmdArray) {
   });
 }
 
+// Codifica comando no protocolo RESP2 binário (seguro para acentos UTF-8)
+function encodeRespCommand(args) {
+  const parts = [Buffer.from(`*${args.length}\r\n`, 'utf8')];
+  for (const arg of args) {
+    const buf = Buffer.from(String(arg), 'utf8');
+    parts.push(Buffer.from(`$${buf.length}\r\n`, 'utf8'));
+    parts.push(buf);
+    parts.push(Buffer.from('\r\n', 'utf8'));
+  }
+  return Buffer.concat(parts);
+}
+
+// Tenta ler 1 resposta completa RESP2 do buffer acumulado
+function tryParseRespReply(buf) {
+  if (buf.length < 3) return null;
+  const prefix = String.fromCharCode(buf[0]);
+  const lineEnd = buf.indexOf('\r\n');
+  if (lineEnd === -1) return null;
+
+  const headerLine = buf.subarray(1, lineEnd).toString('utf8');
+
+  if (prefix === '+') {
+    return { value: headerLine, bytesConsumed: lineEnd + 2 };
+  }
+  if (prefix === '-') {
+    return { error: new Error(headerLine), bytesConsumed: lineEnd + 2 };
+  }
+  if (prefix === ':') {
+    return { value: Number(headerLine), bytesConsumed: lineEnd + 2 };
+  }
+  if (prefix === '$') {
+    const byteLen = Number(headerLine);
+    if (byteLen === -1) {
+      return { value: null, bytesConsumed: lineEnd + 2 };
+    }
+    const totalNeeded = lineEnd + 2 + byteLen + 2;
+    if (buf.length < totalNeeded) return null;
+    const payload = buf.subarray(lineEnd + 2, lineEnd + 2 + byteLen).toString('utf8');
+    return { value: payload, bytesConsumed: totalNeeded };
+  }
+  return { error: new Error(`Resposta Redis inesperada: ${prefix}`), bytesConsumed: buf.length };
+}
+
+function tcpRedisCommand(redisUrlString, cmdArgs) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(redisUrlString);
+    const isTls = u.protocol === 'rediss:';
+    const port = Number(u.port || (isTls ? 6380 : 6379));
+    const host = u.hostname;
+    const username = decodeURIComponent(u.username || '');
+    const password = decodeURIComponent(u.password || '');
+    const dbMatch = (u.pathname || '').match(/^\/(\d+)/);
+    const dbNum = dbMatch ? Number(dbMatch[1]) : 0;
+
+    const commandsQueue = [];
+    if (password) {
+      if (username && username !== 'default') {
+        commandsQueue.push(['AUTH', username, password]);
+      } else if (username === 'default') {
+        commandsQueue.push(['AUTH', 'default', password]);
+      } else {
+        commandsQueue.push(['AUTH', password]);
+      }
+    }
+    if (dbNum > 0) {
+      commandsQueue.push(['SELECT', String(dbNum)]);
+    }
+    commandsQueue.push(cmdArgs);
+
+    let buffer = Buffer.alloc(0);
+    let currentIdx = 0;
+    let settled = false;
+
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.end();
+      } catch (_) {}
+      if (err) reject(err);
+      else resolve(val);
+    };
+
+    const socket = isTls
+      ? tls.connect({ host, port, servername: host })
+      : net.createConnection({ host, port });
+
+    socket.setTimeout(10000, () => finish(new Error('Timeout ao conectar no Redis.')));
+    socket.on('error', (err) => finish(err));
+
+    const sendNext = () => {
+      socket.write(encodeRespCommand(commandsQueue[currentIdx]));
+    };
+
+    socket.on(isTls ? 'secureConnect' : 'connect', () => {
+      sendNext();
+    });
+
+    socket.on('data', (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length > 0 && !settled) {
+        const parsed = tryParseRespReply(buffer);
+        if (!parsed) break;
+        buffer = buffer.subarray(parsed.bytesConsumed);
+
+        if (parsed.error) {
+          // Fallback caso Redis antigo não aceite AUTH com username 'default'
+          if (
+            currentIdx === 0 &&
+            commandsQueue[0][0] === 'AUTH' &&
+            commandsQueue[0].length === 3
+          ) {
+            commandsQueue[0] = ['AUTH', password];
+            sendNext();
+            return;
+          }
+          return finish(parsed.error);
+        }
+
+        currentIdx += 1;
+        if (currentIdx >= commandsQueue.length) {
+          return finish(null, parsed.value);
+        }
+        sendNext();
+      }
+    });
+  });
+}
+
+async function lerDoRedis() {
+  if (getRestRedisConfig()) {
+    return restRedisCommand(['GET', REDIS_KEY]);
+  }
+  const tcpUrl = getTcpRedisUrl();
+  if (tcpUrl) {
+    return tcpRedisCommand(tcpUrl, ['GET', REDIS_KEY]);
+  }
+  return undefined;
+}
+
+async function gravarNoRedis(jsonStr) {
+  if (getRestRedisConfig()) {
+    await restRedisCommand(['SET', REDIS_KEY, jsonStr]);
+    return true;
+  }
+  const tcpUrl = getTcpRedisUrl();
+  if (tcpUrl) {
+    await tcpRedisCommand(tcpUrl, ['SET', REDIS_KEY, jsonStr]);
+    return true;
+  }
+  return false;
+}
+
 function gerarHashSenha(senha) {
   const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(senha), salt, 64).toString('hex');
+  const hash = crypto.scryptSync(String(senha).trim(), salt, 64).toString('hex');
   return `${salt}:${hash}`;
 }
 
 function verificarSenhaHash(senhaDigitada, hashSalvo) {
   if (!hashSalvo || !hashSalvo.includes(':')) return false;
   const [salt, hashHex] = hashSalvo.split(':');
-  const tentativaHex = crypto.scryptSync(String(senhaDigitada), salt, 64).toString('hex');
+  const tentativaHex = crypto.scryptSync(String(senhaDigitada).trim(), salt, 64).toString('hex');
   const bufA = Buffer.from(hashHex, 'hex');
   const bufB = Buffer.from(tentativaHex, 'hex');
   if (bufA.length !== bufB.length) return false;
@@ -95,7 +285,7 @@ function criarGerenteRegionalPadrao() {
     id: 'usr_gerente_regional',
     usuario: GERENTE_LOGIN_INICIAL,
     nomeCompleto: 'Gerente Regional',
-    perfil: 'GERENTE_REGIONAL', // 'GERENTE_REGIONAL' | 'OPERADOR'
+    perfil: 'GERENTE_REGIONAL',
     codEmpPadrao: 2,
     ativo: true,
     precisaTrocarSenha: false,
@@ -106,19 +296,18 @@ function criarGerenteRegionalPadrao() {
 }
 
 async function lerListaBruta() {
-  const redisCfg = getRedisConfig();
-  if (redisCfg) {
-    const raw = await redisCommand(['GET', REDIS_KEY]);
+  const info = getStorageDriverInfo();
+  if (info.driver === 'upstash-rest' || info.driver === 'redis-tcp') {
+    const raw = await lerDoRedis();
     if (raw) {
-      const lista = JSON.parse(raw);
+      const lista = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (Array.isArray(lista) && lista.length > 0) return lista;
     }
     const inicial = [criarGerenteRegionalPadrao()];
-    await redisCommand(['SET', REDIS_KEY, JSON.stringify(inicial)]);
+    await gravarNoRedis(JSON.stringify(inicial));
     return inicial;
   }
 
-  // Armazenamento em arquivo (Local ou /tmp fallback)
   try {
     if (fs.existsSync(LOCAL_FILE)) {
       const raw = fs.readFileSync(LOCAL_FILE, 'utf8');
@@ -133,15 +322,13 @@ async function lerListaBruta() {
 }
 
 async function salvarListaBruta(lista) {
-  const redisCfg = getRedisConfig();
-  if (redisCfg) {
-    await redisCommand(['SET', REDIS_KEY, JSON.stringify(lista)]);
-    return;
-  }
+  const jsonStr = JSON.stringify(lista, null, 2);
+  const salvouNuvem = await gravarNoRedis(jsonStr);
+  if (salvouNuvem) return;
 
   const dir = path.dirname(LOCAL_FILE);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(LOCAL_FILE, JSON.stringify(lista, null, 2), 'utf8');
+  fs.writeFileSync(LOCAL_FILE, jsonStr, 'utf8');
 }
 
 function sanitizarUsuario(u) {
@@ -160,7 +347,7 @@ function sanitizarUsuario(u) {
 
 async function autenticarLoginLocal({ usuario, senha }) {
   const loginNorm = String(usuario || '').trim().toLowerCase();
-  const senhaStr = String(senha || '');
+  const senhaStr = String(senha || '').trim();
 
   if (!loginNorm || !senhaStr) {
     throw new Error('Informe o usuário e a senha.');
@@ -170,6 +357,12 @@ async function autenticarLoginLocal({ usuario, senha }) {
   const encontrado = lista.find((u) => u.usuario.toLowerCase() === loginNorm);
 
   if (!encontrado || !verificarSenhaHash(senhaStr, encontrado.senhaHash)) {
+    const info = getStorageDriverInfo();
+    if (!info.persistent) {
+      throw new Error(
+        'Usuário ou senha inválidos (Atenção: o banco de dados na aba Storage da Vercel ainda não está conectado, então novos usuários não ficam salvos entre sessões).'
+      );
+    }
     throw new Error('Usuário ou senha inválidos.');
   }
 
@@ -188,8 +381,10 @@ async function buscarUsuarioPorId(id) {
 
 async function listarUsuarios() {
   const lista = await lerListaBruta();
+  const info = getStorageDriverInfo();
   return {
-    persistenciaNuvemAtiva: isPersistentCloudConfigured(),
+    persistenciaNuvemAtiva: info.persistent,
+    storageDriver: info.driver,
     senhaPadraoSugerida: SENHA_PADRAO_NOVOS_USUARIOS,
     usuarios: lista.map(sanitizarUsuario),
   };
@@ -231,7 +426,7 @@ async function criarUsuario({
     perfil: perfil === 'GERENTE_REGIONAL' ? 'GERENTE_REGIONAL' : 'OPERADOR',
     codEmpPadrao: codEmpPadrao ? Number(codEmpPadrao) : 2,
     ativo: true,
-    precisaTrocarSenha: true, // Sempre exige troca de senha no 1º acesso!
+    precisaTrocarSenha: true,
     senhaHash: gerarHashSenha(senhaInicial),
     criadoEm: new Date().toISOString(),
     atualizadoEm: new Date().toISOString(),
@@ -243,6 +438,7 @@ async function criarUsuario({
   return {
     usuario: sanitizarUsuario(novo),
     senhaInicialDefinida: senhaInicial,
+    persistenciaNuvemAtiva: isPersistentCloudConfigured(),
   };
 }
 
@@ -260,14 +456,12 @@ async function trocarPropriaSenha({ userId, senhaAtual, novaSenha }) {
 
   const u = lista[idx];
 
-  // Se não for primeiro acesso obrigatório, valida a senha atual se enviada
   if (!u.precisaTrocarSenha && senhaAtual !== undefined) {
-    if (!verificarSenhaHash(String(senhaAtual), u.senhaHash)) {
+    if (!verificarSenhaHash(String(senhaAtual).trim(), u.senhaHash)) {
       throw new Error('A senha atual informada está incorreta.');
     }
   }
 
-  // Impede manter a mesma senha padrão anterior
   if (verificarSenhaHash(novaStr, u.senhaHash)) {
     throw new Error('A nova senha deve ser diferente da senha provisória/atual.');
   }
@@ -336,6 +530,7 @@ module.exports = {
   SENHA_PADRAO_NOVOS_USUARIOS,
   GERENTE_LOGIN_INICIAL,
   GERENTE_SENHA_INICIAL,
+  getStorageDriverInfo,
   isPersistentCloudConfigured,
   autenticarLoginLocal,
   buscarUsuarioPorId,

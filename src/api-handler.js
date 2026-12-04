@@ -104,10 +104,16 @@ async function handleApiRequest(req, res) {
   try {
     // 1. Rotas públicas
     if (pathname === '/api/health' && req.method === 'GET') {
+      const storageInfo = userStore.getStorageDriverInfo();
+      const storageKeys = Object.keys(process.env).filter((k) =>
+        /(KV|REDIS|UPSTASH|STORAGE|BLOB|POSTGRES|DATABASE)/i.test(k)
+      );
       return sendJson(res, 200, {
         ok: true,
         region: process.env.VERCEL_REGION || 'local',
-        persistenciaUsuariosNuvem: userStore.isPersistentCloudConfigured(),
+        storageDriver: storageInfo.driver,
+        persistenciaUsuariosNuvem: storageInfo.persistent,
+        storageEnvKeysDetectadas: storageKeys,
         envCheck: {
           CLIENT_ID: Boolean(process.env.CLIENT_ID),
           CLIENT_SECRET: Boolean(process.env.CLIENT_SECRET),

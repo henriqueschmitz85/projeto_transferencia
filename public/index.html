@@ -598,10 +598,10 @@
     <!-- ABA 4: GESTÃO DE USUÁRIOS (EXCLUSIVA GERENTE REGIONAL)    -->
     <!-- ========================================================= -->
     <section id="tab-usuarios" class="tab-panel">
-      <div id="avisoPersistenciaNuvem" class="alert alert-info hidden">
+      <div id="avisoPersistenciaNuvem" class="alert alert-error hidden">
         <div>
-          <strong>💡 Importante para salvar usuários permanentemente na Vercel:</strong><br />
-          No painel do seu projeto na Vercel, clique na aba <strong>Storage ➔ Create Database ➔ Upstash (Serverless Redis)</strong> (gratuito) e conecte ao projeto. Assim os usuários cadastrados ficam gravados de forma definitiva na nuvem!
+          <strong>⚠️ BANCO DE DADOS AINDA NÃO CONECTADO NA VERCEL:</strong><br />
+          Sem o banco conectado, usuários criados somem ao trocar de tela/sessão! No painel da Vercel, vá em <strong>Storage ➔ Create Database ➔ escolha Redis ou Upstash Redis</strong> (gratuito), clique em <strong>Connect to Project</strong> e depois faça um <strong>Redeploy</strong>.
         </div>
       </div>
 
@@ -611,7 +611,7 @@
             <h2>Cadastrar Novo Usuário</h2>
             <p class="sub-hint">O usuário entrará com a senha padrão definida abaixo e será obrigado a criar uma senha pessoal logo no primeiro acesso.</p>
           </div>
-          <span class="badge badge-blue">Exclusivo Gerente Regional</span>
+          <span id="badgeStatusBancoUsuarios" class="badge badge-blue">Exclusivo Gerente Regional</span>
         </div>
 
         <form id="formCriarUsuario" class="user-create-grid" autocomplete="off">

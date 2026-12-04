@@ -1642,9 +1642,16 @@ async function carregarUsuariosSistema() {
 
   try {
     const data = await apiFetch('/api/usuarios');
-    document
-      .getElementById('avisoPersistenciaNuvem')
-      .classList.toggle('hidden', Boolean(data.persistenciaNuvemAtiva));
+    const persistente = Boolean(data.persistenciaNuvemAtiva);
+    document.getElementById('avisoPersistenciaNuvem').classList.toggle('hidden', persistente);
+
+    const badgeBanco = document.getElementById('badgeStatusBancoUsuarios');
+    if (badgeBanco) {
+      badgeBanco.className = `badge ${persistente ? 'badge-green' : 'badge-red'}`;
+      badgeBanco.textContent = persistente
+        ? `✓ Banco Conectado (${data.storageDriver})`
+        : '⚠ Banco Não Conectado na Vercel';
+    }
 
     if (data.senhaPadraoSugerida && !document.getElementById('novoUsuSenhaPadrao').value) {
       document.getElementById('novoUsuSenhaPadrao').value = data.senhaPadraoSugerida;
