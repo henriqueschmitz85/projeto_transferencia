@@ -394,7 +394,7 @@ async function criarUsuario({
   usuario,
   nomeCompleto,
   perfil = 'OPERADOR',
-  codEmpPadrao = 2,
+  codEmpPadrao,
   senhaPadrao,
 }) {
   const loginNorm = String(usuario || '')
@@ -402,6 +402,7 @@ async function criarUsuario({
     .toLowerCase()
     .replace(/\s+/g, '.');
   const nomeLimpo = String(nomeCompleto || '').trim();
+  const lojaPadrao = Number(codEmpPadrao);
   const senhaInicial = String(senhaPadrao || SENHA_PADRAO_NOVOS_USUARIOS).trim();
 
   if (!loginNorm || loginNorm.length < 3) {
@@ -409,6 +410,9 @@ async function criarUsuario({
   }
   if (!nomeLimpo) {
     throw new Error('Informe o nome completo do colaborador.');
+  }
+  if (!Number.isSafeInteger(lojaPadrao) || lojaPadrao <= 0) {
+    throw new Error('Selecione a loja à qual o colaborador pertence.');
   }
   if (senhaInicial.length < 4) {
     throw new Error('A senha padrão deve ter pelo menos 4 caracteres.');
@@ -424,7 +428,7 @@ async function criarUsuario({
     usuario: loginNorm,
     nomeCompleto: nomeLimpo,
     perfil: perfil === 'GERENTE_REGIONAL' ? 'GERENTE_REGIONAL' : 'OPERADOR',
-    codEmpPadrao: codEmpPadrao ? Number(codEmpPadrao) : 2,
+    codEmpPadrao: lojaPadrao,
     ativo: true,
     precisaTrocarSenha: true,
     senhaHash: gerarHashSenha(senhaInicial),

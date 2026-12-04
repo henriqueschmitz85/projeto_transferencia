@@ -245,11 +245,18 @@ async function inicializarMetadados() {
 
     const empPadraoUsu = state.usuarioLogado?.codEmpPadrao || 2;
     const destInicial = empPadraoUsu === 2 ? 5 : 2;
+    const ehGerente = state.usuarioLogado?.perfil === 'GERENTE_REGIONAL';
 
     popularSelectEmpresas('saidaEmpOrig', listaEmpresas, empPadraoUsu);
     popularSelectEmpresas('saidaEmpDest', listaEmpresas, destInicial);
     popularSelectEmpresas('entradaEmpDest', listaEmpresas, empPadraoUsu);
-    popularSelectEmpresas('novoUsuLoja', listaEmpresas, 5);
+    popularSelectEmpresas('novoUsuLoja', listaEmpresas);
+    const selectLojaUsuario = document.getElementById('novoUsuLoja');
+    selectLojaUsuario.insertAdjacentHTML(
+      'afterbegin',
+      '<option value="">Selecione a loja...</option>'
+    );
+    selectLojaUsuario.value = '';
 
     popularSelectFiltroDash('dashEmpOrigem', listaEmpresas, 'Todas as unidades');
     popularSelectFiltroDash('dashEmpDestino', listaEmpresas, 'Todas as lojas');
@@ -258,6 +265,10 @@ async function inicializarMetadados() {
     popularSelectLocais('entradaLocalDest', state.locais, obterLocalPadrao(empPadraoUsu));
 
     restaurarRascunhoSaida();
+    if (!ehGerente) {
+      document.getElementById('saidaEmpOrig').value = String(empPadraoUsu);
+    }
+    document.getElementById('saidaEmpOrig').disabled = !ehGerente;
     restaurarOperador();
     inicializarDatasDash(15);
     // Carrega em segundo plano para exibir o contador de notas pendentes no topo
@@ -282,7 +293,7 @@ function popularSelectFiltroDash(selectId, empresas, textoTodas) {
       .join('');
 }
 
-function popularSelectEmpresas(selectId, empresas, valorInicial) {
+function popularSelectEmpresas(selectId, empresas, valorInicial = null) {
   const sel = document.getElementById(selectId);
   sel.innerHTML = empresas
     .map(
@@ -1937,7 +1948,7 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({
           nomeCompleto: document.getElementById('novoUsuNome').value.trim(),
           usuario: document.getElementById('novoUsuLogin').value.trim(),
-          codEmpPadrao: Number(document.getElementById('novoUsuLoja').value),
+          codEmpPadrao: document.getElementById('novoUsuLoja').value,
           perfil: document.getElementById('novoUsuPerfil').value,
           senhaPadrao: document.getElementById('novoUsuSenhaPadrao').value.trim(),
         }),

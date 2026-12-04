@@ -244,6 +244,26 @@ async function handleApiRequest(req, res) {
 
     if (pathname === '/api/expedicao/emitir' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      const codEmpOrig = Number(body.codEmpOrig);
+      const codEmpDest = Number(body.codEmpDest);
+      if (!codEmpOrig || !codEmpDest) {
+        return sendJson(res, 400, {
+          erro: 'Selecione a loja de origem e a loja de destino.',
+        });
+      }
+      if (codEmpOrig === codEmpDest) {
+        return sendJson(res, 400, {
+          erro: 'A loja de origem e a loja de destino devem ser diferentes para emissão de NF de transferência (TOP 5001).',
+        });
+      }
+      if (
+        usuarioAtual.perfil !== 'GERENTE_REGIONAL' &&
+        codEmpOrig !== Number(usuarioAtual.codEmpPadrao)
+      ) {
+        return sendJson(res, 403, {
+          erro: 'Você só pode emitir transferências a partir da loja vinculada ao seu usuário.',
+        });
+      }
       const responsavelFinal =
         (body.responsavel || '').trim() || usuarioAtual.nomeCompleto || usuarioAtual.usuario;
       const resultado = await sankhya.emitirNotaSaida({
