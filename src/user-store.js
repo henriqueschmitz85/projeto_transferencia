@@ -515,6 +515,23 @@ async function alterarStatusAtivoUsuario({ targetUserId, ativo, solicitanteId })
   return sanitizarUsuario(u);
 }
 
+async function atualizarEmpresaUsuario({ targetUserId, codEmpPadrao }) {
+  const empNum = Number(codEmpPadrao);
+  if (!empNum || empNum <= 0) {
+    throw new Error('Selecione uma empresa válida.');
+  }
+
+  const lista = await lerListaBruta();
+  const u = lista.find((item) => item.id === targetUserId);
+  if (!u) throw new Error('Usuário não encontrado.');
+
+  u.codEmpPadrao = empNum;
+  u.atualizadoEm = new Date().toISOString();
+
+  await salvarListaBruta(lista);
+  return sanitizarUsuario(u);
+}
+
 async function excluirUsuario({ targetUserId, solicitanteId }) {
   if (targetUserId === solicitanteId) {
     throw new Error('Você não pode excluir o seu próprio usuário.');
@@ -543,5 +560,6 @@ module.exports = {
   trocarPropriaSenha,
   resetarSenhaUsuario,
   alterarStatusAtivoUsuario,
+  atualizarEmpresaUsuario,
   excluirUsuario,
 };

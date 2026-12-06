@@ -217,6 +217,15 @@ async function handleApiRequest(req, res) {
         return sendJson(res, 200, { usuario: atualizado });
       }
 
+      if (pathname === '/api/usuarios/empresa' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const atualizado = await userStore.atualizarEmpresaUsuario({
+          targetUserId: body.userId,
+          codEmpPadrao: body.codEmpPadrao,
+        });
+        return sendJson(res, 200, { usuario: atualizado });
+      }
+
       if (pathname === '/api/usuarios/excluir' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const resultado = await userStore.excluirUsuario({

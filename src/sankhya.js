@@ -276,7 +276,7 @@ async function loadRecords(rootEntity, fieldsList, expression = '', offsetPage =
   return rows;
 }
 
-async function loadAllRecords(rootEntity, fieldsList, expression = '', maxPages = 10) {
+async function loadAllRecords(rootEntity, fieldsList, expression = '', maxPages = 200) {
   const all = [];
   for (let page = 0; page < maxPages; page++) {
     const pageRows = await loadRecords(rootEntity, fieldsList, expression, page);
@@ -788,10 +788,11 @@ async function buscarNotaParaRecebimento({ numero, codEmpDestino }) {
   const entradaConfirmada = entradasExistentes.find((e) => e.STATUSNOTA === 'L');
   const entradaPendente = entradasExistentes.find((e) => e.STATUSNOTA !== 'L');
 
-  const itensRaw = await loadRecords(
+  const itensRaw = await loadAllRecords(
     'ItemNota',
     ['SEQUENCIA', 'CODPROD', 'CODVOL', 'QTDNEG', 'VLRUNIT', 'VLRTOT', 'CODLOCALORIG'],
-    `this.NUNOTA = ${Number(notaEscolhida.NUNOTA)}`
+    `this.NUNOTA = ${Number(notaEscolhida.NUNOTA)}`,
+    200
   );
   itensRaw.sort((a, b) => Number(a.SEQUENCIA) - Number(b.SEQUENCIA));
 
@@ -799,28 +800,51 @@ async function buscarNotaParaRecebimento({ numero, codEmpDestino }) {
   const prodsMap = new Map();
   const barrasMap = new Map();
 
+  // Carrega Produtos e Códigos de Barras em lotes paginados de 40 CODPRODs (evita limite de 50 registros por página do Sankhya)
   if (codProds.length > 0) {
-    const [prodsRows, barrasRows] = await Promise.all([
-      loadRecords(
-        'Produto',
-        ['CODPROD', 'DESCRPROD', 'REFERENCIA', 'CODVOL'],
-        `this.CODPROD IN (${codProds.join(',')})`
-      ),
-      loadRecords(
-        'CodigoBarras',
-        ['CODPROD', 'CODBARRA'],
-        `this.CODPROD IN (${codProds.join(',')})`
-      ),
-    ]);
-
-    for (const p of prodsRows) {
-      prodsMap.set(Number(p.CODPROD), p);
+    const lotes = [];
+    for (let i = 0; i < codProds.length; i += 40) {
+      lotes.push(codProds.slice(i, i + 40));
     }
-    for (const b of barrasRows) {
-      const cp = Number(b.CODPROD);
-      if (b.CODBARRA) {
-        if (!barrasMap.has(cp)) barrasMap.set(cp, []);
-        barrasMap.get(cp).push(String(b.CODBARRA).trim());
+
+    // Processa até 4 lotes por vez para manter velocidade alta sem sobrecarregar o Gateway
+    for (let i = 0; i < lotes.length; i += 4) {
+      const grupoLotes = lotes.slice(i, i + 4);
+      const resultadosGrupo = await Promise.all(
+        grupoLotes.map(async (lote) => {
+          const inClause = lote.join(',');
+          const [prodsRows, barrasRows] = await Promise.all([
+            loadAllRecords(
+              'Produto',
+              ['CODPROD', 'DESCRPROD', 'REFERENCIA', 'CODVOL'],
+              `this.CODPROD IN (${inClause})`,
+              10
+            ),
+            loadAllRecords(
+              'CodigoBarras',
+              ['CODPROD', 'CODBARRA'],
+              `this.CODPROD IN (${inClause})`,
+              20
+            ),
+          ]);
+          return { prodsRows, barrasRows };
+        })
+      );
+
+      for (const { prodsRows, barrasRows } of resultadosGrupo) {
+        for (const p of prodsRows) {
+          prodsMap.set(Number(p.CODPROD), p);
+        }
+        for (const b of barrasRows) {
+          const cp = Number(b.CODPROD);
+          if (b.CODBARRA) {
+            if (!barrasMap.has(cp)) barrasMap.set(cp, []);
+            const barraStr = String(b.CODBARRA).trim();
+            if (!barrasMap.get(cp).includes(barraStr)) {
+              barrasMap.get(cp).push(barraStr);
+            }
+          }
+        }
       }
     }
   }
