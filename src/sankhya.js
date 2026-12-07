@@ -1083,16 +1083,36 @@ async function lancarNotaEntrada({
 
   if (dadosSaida.recebimentoStatus.nunotaEntradaPendente) {
     const nunotaPend = dadosSaida.recebimentoStatus.nunotaEntradaPendente;
-    await confirmarNota(nunotaPend);
-    const resumo = await obterResumoNota(nunotaPend);
-    return {
-      sucesso: true,
-      recebido100: true,
-      nunotaEntrada: nunotaPend,
-      numnota: Number(resumo?.NUMNOTA || dadosSaida.nota.numnota),
-      statusNota: resumo?.STATUSNOTA || 'L',
-      verificacao,
-    };
+    const itensPend = await loadRecords(
+      'ItemNota',
+      ['SEQUENCIA'],
+      `this.NUNOTA = ${Number(nunotaPend)}`
+    );
+
+    if (itensPend.length > 0) {
+      await confirmarNota(nunotaPend);
+      const resumo = await obterResumoNota(nunotaPend);
+      return {
+        sucesso: true,
+        recebido100: true,
+        nunotaEntrada: nunotaPend,
+        numnota: Number(resumo?.NUMNOTA || dadosSaida.nota.numnota),
+        statusNota: resumo?.STATUSNOTA || 'L',
+        verificacao,
+      };
+    }
+
+    // Pré-nota pendente está vazia (sem produtos): remove o rascunho vazio e cria a nota completa abaixo
+    try {
+      await callService('mge', 'CRUDServiceProvider.removeRecord', {
+        entity: {
+          rootEntity: 'CabecalhoNota',
+          pk: { NUNOTA: { $: String(nunotaPend) } },
+        },
+      });
+    } catch (_) {
+      // Caso não seja possível remover o rascunho vazio, segue com a inclusão da entrada completa
+    }
   }
 
   const totalVol = dadosSaida.linhasOriginais.reduce((acc, i) => acc + Number(i.qtdNeg || 0), 0);
