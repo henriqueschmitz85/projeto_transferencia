@@ -295,9 +295,59 @@ async function handleApiRequest(req, res) {
     if (pathname === '/api/recebimento/nota' && req.method === 'GET') {
       const numero = searchParams.get('numero') || '';
       const codEmpDestino = searchParams.get('codEmpDestino') || '';
+      const modoDetalhe = searchParams.get('modo') === 'detalhe';
       const resultado = await sankhya.buscarNotaParaRecebimento({ numero, codEmpDestino });
+
+      // Na tela de conferência de recebimento (conferência 100% cega),
+      // nunca enviamos quantidades esperadas ou valores totais enquanto a nota não for recebida.
+      if (!modoDetalhe && !resultado.recebimentoStatus?.jaRecebida) {
+        return sendJson(res, 200, {
+          nota: {
+            ...resultado.nota,
+            vlrNota: null,
+          },
+          recebimentoStatus: resultado.recebimentoStatus,
+          itens: (resultado.itens || []).map((it) => ({
+            codProd: it.codProd,
+            descrProd: it.descrProd,
+            referencia: it.referencia,
+            codVol: it.codVol,
+            codBarraPrincipal: it.codBarraPrincipal,
+            codigosAceitos: it.codigosAceitos,
+          })),
+        });
+      }
+
       return sendJson(res, 200, resultado);
     }
+
+    const sanitizarVerificacaoCega = (verificacao) => {
+      if (!verificacao) return verificacao;
+      return {
+        recebido100: Boolean(verificacao.recebido100),
+        totalItensEsperados: verificacao.totalItensEsperados,
+        totalItensOk: verificacao.totalItensOk,
+        divergencias: (verificacao.divergencias || []).map((d) => ({
+          codProd: d.codProd,
+          descrProd: d.descrProd,
+          codVol: d.codVol,
+          qtdConferida: d.qtdConferida,
+          status: d.status === 'FORA_DA_NOTA' ? 'FORA_DA_NOTA' : 'DIVERGENTE',
+        })),
+        itens: (verificacao.itens || []).map((it) => ({
+          codProd: it.codProd,
+          descrProd: it.descrProd,
+          codVol: it.codVol,
+          qtdConferida: it.qtdConferida,
+          status:
+            it.status === 'OK'
+              ? 'OK'
+              : it.status === 'FORA_DA_NOTA'
+                ? 'FORA_DA_NOTA'
+                : 'DIVERGENTE',
+        })),
+      };
+    };
 
     if (pathname === '/api/recebimento/verificar' && req.method === 'POST') {
       const body = await readJsonBody(req);
@@ -310,7 +360,7 @@ async function handleApiRequest(req, res) {
         body.itensConferidos || [],
         body.itensExtras || []
       );
-      return sendJson(res, 200, verificacao);
+      return sendJson(res, 200, sanitizarVerificacaoCega(verificacao));
     }
 
     if (pathname === '/api/recebimento/lancar' && req.method === 'POST') {
@@ -331,8 +381,12 @@ async function handleApiRequest(req, res) {
           loginSistema: usuarioAtual.usuario,
           responsavel: responsavelFinal,
         });
+        return sendJson(res, 200, resultado);
       }
-      return sendJson(res, resultado.sucesso ? 200 : 422, resultado);
+      return sendJson(res, 422, {
+        ...resultado,
+        verificacao: sanitizarVerificacaoCega(resultado.verificacao),
+      });
     }
 
     if (pathname.startsWith('/api/notas/') && pathname.endsWith('/danfe') && req.method === 'GET') {

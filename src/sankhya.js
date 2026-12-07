@@ -367,6 +367,25 @@ async function obterEstoqueDisponivel(codProd, codEmp, codLocal) {
   );
 }
 
+/**
+ * Verifica se o produto possui preço ativo (> 0) cadastrado na Tabela 500 (Empresa 2).
+ * Ordena pelo maior NUTAB vigente para refletir sempre o preço mais recente.
+ */
+async function obterPrecoTabela500(codProd) {
+  const rows = await loadRecords(
+    'Excecao',
+    ['NUTAB', 'CODPROD', 'VLRVENDA'],
+    `this.CODPROD = ${Number(codProd)} AND this.NUTAB IN (SELECT T.NUTAB FROM TGFTAB T WHERE T.CODTAB = 500 AND T.DTVIGOR <= SYSDATE)`
+  );
+
+  if (!rows.length) return 0;
+
+  rows.sort((a, b) => Number(b.NUTAB || 0) - Number(a.NUTAB || 0));
+  const vlrRecente = Number(rows[0].VLRVENDA || 0);
+  if (vlrRecente > 0) return Number(vlrRecente.toFixed(4));
+  return 0;
+}
+
 async function obterCustoProduto(codProd, codEmp) {
   // 1. Tenta custo na própria empresa
   let custos = await loadRecords(
@@ -469,9 +488,10 @@ async function buscarProduto({ codigo, termo, codEmp = 2, codLocal = 101000 }) {
     const itens = await Promise.all(
       produtosAtivos.slice(0, 5).map(async (p) => {
         const cp = Number(p.CODPROD);
-        const [estoqueDisponivel, vlrUnit] = await Promise.all([
+        const [estoqueDisponivel, vlrUnit, precoTabela500] = await Promise.all([
           obterEstoqueDisponivel(cp, empNum, localNum),
           obterCustoProduto(cp, empNum),
+          obterPrecoTabela500(cp),
         ]);
         return {
           codProd: cp,
@@ -481,6 +501,8 @@ async function buscarProduto({ codigo, termo, codEmp = 2, codLocal = 101000 }) {
           codBarra: mapaBarraPorProd.get(cp) || p.REFERENCIA || String(cp),
           estoqueDisponivel: Number(estoqueDisponivel.toFixed(4)),
           vlrUnit,
+          precoTabela500,
+          temPrecoTabela500: precoTabela500 > 0,
         };
       })
     );
@@ -520,9 +542,10 @@ async function buscarProduto({ codigo, termo, codEmp = 2, codLocal = 101000 }) {
     const itens = await Promise.all(
       topProds.map(async (p) => {
         const cp = Number(p.CODPROD);
-        const [estoqueDisponivel, vlrUnit] = await Promise.all([
+        const [estoqueDisponivel, vlrUnit, precoTabela500] = await Promise.all([
           obterEstoqueDisponivel(cp, empNum, localNum),
           obterCustoProduto(cp, empNum),
+          obterPrecoTabela500(cp),
         ]);
         return {
           codProd: cp,
@@ -532,6 +555,8 @@ async function buscarProduto({ codigo, termo, codEmp = 2, codLocal = 101000 }) {
           codBarra: barraMap.get(cp) || p.REFERENCIA || String(cp),
           estoqueDisponivel: Number(estoqueDisponivel.toFixed(4)),
           vlrUnit,
+          precoTabela500,
+          temPrecoTabela500: precoTabela500 > 0,
         };
       })
     );
@@ -631,6 +656,23 @@ async function emitirNotaSaida({
   const itensPayload = [];
   let totalVolumes = 0;
   for (const item of agrupados.values()) {
+    const [estoqueAtual, precoTab500] = await Promise.all([
+      obterEstoqueDisponivel(item.codProd, empOrig, localOrig),
+      obterPrecoTabela500(item.codProd),
+    ]);
+
+    if (!(precoTab500 > 0)) {
+      throw new Error(
+        `O item ${item.codProd} não pode ser transferido pois está sem preço cadastrado na tabela 500 (Empresa 2).`
+      );
+    }
+
+    if (estoqueAtual <= 0 || item.qtd > estoqueAtual) {
+      throw new Error(
+        `Estoque insuficiente na loja de origem para o produto ${item.codProd} (disponível: ${estoqueAtual}, solicitado: ${item.qtd}). O estoque precisa ser ajustado antes de transferir.`
+      );
+    }
+
     const vlrUnit = item.vlrUnit > 0 ? item.vlrUnit : await obterCustoProduto(item.codProd, empOrig);
     const vlrTot = Number((item.qtd * vlrUnit).toFixed(2));
     totalVolumes += item.qtd;

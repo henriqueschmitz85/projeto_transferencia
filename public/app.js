@@ -392,8 +392,35 @@ async function processarBipSaida(codigo) {
 }
 
 function selecionarProdutoSaida(item) {
-  playSound('ok');
   document.getElementById('inputBarcodeSaida').value = '';
+
+  // 1. Validação obrigatória: preço cadastrado na Tabela 500 (Empresa 2)
+  if (item.temPrecoTabela500 === false || !(Number(item.precoTabela500 || 0) > 0)) {
+    playSound('error');
+    state.saida.produtoAtual = null;
+    document.getElementById('saidaProdutoEncontrado').classList.add('hidden');
+    showAlert(
+      `Transferência bloqueada: o item ${item.codProd} - ${item.descrProd} não pode ser transferido pois está sem preço cadastrado na tabela 500 (Empresa 2).`,
+      'error'
+    );
+    document.getElementById('inputBarcodeSaida').focus();
+    return;
+  }
+
+  // 2. Validação obrigatória: estoque disponível na loja de origem
+  if (!(Number(item.estoqueDisponivel || 0) > 0)) {
+    playSound('error');
+    state.saida.produtoAtual = null;
+    document.getElementById('saidaProdutoEncontrado').classList.add('hidden');
+    showAlert(
+      `Estoque insuficiente na loja de origem para o item ${item.codProd} - ${item.descrProd} (saldo disponível: ${item.estoqueDisponivel ?? 0} ${item.codVol || 'UN'}). O estoque precisa ser ajustado antes de transferir.`,
+      'error'
+    );
+    document.getElementById('inputBarcodeSaida').focus();
+    return;
+  }
+
+  playSound('ok');
 
   const modoDireto = document.getElementById('saidaModoDireto').checked;
   if (modoDireto) {
@@ -427,19 +454,44 @@ function adicionarItemListaSaida(item, qtdInformada) {
     return;
   }
 
+  if (item.temPrecoTabela500 === false || !(Number(item.precoTabela500 || 0) > 0)) {
+    playSound('error');
+    showAlert(
+      `Transferência bloqueada: o item ${item.codProd} - ${item.descrProd} não pode ser transferido pois está sem preço cadastrado na tabela 500 (Empresa 2).`,
+      'error'
+    );
+    return;
+  }
+
   const existente = state.saida.itens.find((i) => i.codProd === item.codProd);
+  const qtdFinal = existente ? Number((existente.qtd + qtd).toFixed(4)) : Number(qtd.toFixed(4));
+  const estoqueDisp = Number(item.estoqueDisponivel || 0);
+
+  if (estoqueDisp <= 0 || qtdFinal > estoqueDisp) {
+    playSound('error');
+    showAlert(
+      `Estoque insuficiente na loja de origem para ${item.codProd} - ${item.descrProd} (disponível: ${estoqueDisp} ${item.codVol || 'UN'}, solicitado: ${qtdFinal}). O estoque precisa ser ajustado antes de transferir.`,
+      'error'
+    );
+    return;
+  }
+
   if (existente) {
-    existente.qtd = Number((existente.qtd + qtd).toFixed(4));
-    existente.estoqueDisponivel = item.estoqueDisponivel;
+    existente.qtd = qtdFinal;
+    existente.estoqueDisponivel = estoqueDisp;
+    existente.precoTabela500 = item.precoTabela500;
+    existente.temPrecoTabela500 = true;
   } else {
     state.saida.itens.unshift({
       codProd: item.codProd,
       descrProd: item.descrProd,
       codBarra: item.codBarra,
       codVol: item.codVol || 'UN',
-      estoqueDisponivel: item.estoqueDisponivel,
+      estoqueDisponivel: estoqueDisp,
       vlrUnit: item.vlrUnit,
-      qtd: Number(qtd.toFixed(4)),
+      precoTabela500: item.precoTabela500,
+      temPrecoTabela500: true,
+      qtd: qtdFinal,
     });
   }
 
@@ -516,6 +568,15 @@ window.alterarQtdSaida = function alterarQtdSaida(codProd, novoValor) {
   }
   const item = state.saida.itens.find((i) => i.codProd === Number(codProd));
   if (item) {
+    if (qtd > Number(item.estoqueDisponivel || 0)) {
+      playSound('error');
+      showAlert(
+        `Estoque insuficiente na loja de origem para ${item.codProd} - ${item.descrProd} (disponível: ${item.estoqueDisponivel} ${item.codVol}). O estoque precisa ser ajustado antes de transferir.`,
+        'error'
+      );
+      renderTabelaSaida();
+      return;
+    }
     item.qtd = Number(qtd.toFixed(4));
     salvarRascunhoSaida();
     renderTabelaSaida();
@@ -868,16 +929,16 @@ function renderConferenciaEntrada() {
   document.getElementById('confPercentualProgresso').textContent = jaRecebida ? '100%' : `${pct}%`;
   document.getElementById('confBarraProgresso').style.width = jaRecebida ? '100%' : `${pct}%`;
 
-  const mostrarEsperado = state.entrada.mostrarQtdNota || jaRecebida;
-  document.getElementById('thQtdNota').classList.toggle('hidden', !mostrarEsperado);
-
   const verifMap = new Map();
   if (verif?.itens) {
     verif.itens.forEach((vi) => verifMap.set(vi.codProd, vi));
   }
 
+  // Conferência 100% cega: nunca exibe quantidade esperada da nota nem diferença exata
   const rowsHtml = itens.map((item) => {
-    const qtdConf = jaRecebida ? item.qtdEsperada : conferidos[item.codProd] || 0;
+    const qtdConf = jaRecebida
+      ? (item.qtdEsperada ?? conferidos[item.codProd] ?? 0)
+      : conferidos[item.codProd] || 0;
     const itemVerif = verifMap.get(item.codProd);
 
     let rowClass = '';
@@ -889,19 +950,13 @@ function renderConferenciaEntrada() {
     } else if (itemVerif) {
       if (itemVerif.status === 'OK') {
         rowClass = 'row-ok';
-        statusBadge = `<span class="badge badge-green">✓ OK (100%)</span>`;
-      } else if (itemVerif.status === 'NAO_BIPADO') {
+        statusBadge = `<span class="badge badge-green">✓ OK</span>`;
+      } else {
         rowClass = 'row-divergente';
-        statusBadge = `<span class="badge badge-red">Não bipado (Faltam ${item.qtdEsperada})</span>`;
-      } else if (itemVerif.status === 'FALTA') {
-        rowClass = 'row-divergente';
-        statusBadge = `<span class="badge badge-red">Falta (${Math.abs(itemVerif.diferenca)} a menos)</span>`;
-      } else if (itemVerif.status === 'SOBRA') {
-        rowClass = 'row-divergente';
-        statusBadge = `<span class="badge badge-red">Sobra (+${itemVerif.diferenca} a mais)</span>`;
+        statusBadge = `<span class="badge badge-red">⚠ Divergente — Recontar</span>`;
       }
     } else if (qtdConf > 0) {
-      statusBadge = `<span class="badge badge-blue">Conferido (${qtdConf} ${escapeHtml(item.codVol)})</span>`;
+      statusBadge = `<span class="badge badge-blue">Bipado (${qtdConf} ${escapeHtml(item.codVol)})</span>`;
     }
 
     return `
@@ -910,7 +965,6 @@ function renderConferenciaEntrada() {
         <td>${escapeHtml(item.descrProd)}</td>
         <td><code>${escapeHtml(item.codBarraPrincipal)}</code></td>
         <td>${escapeHtml(item.codVol)}</td>
-        ${mostrarEsperado ? `<td><strong>${item.qtdEsperada}</strong></td>` : ''}
         <td>
           ${
             jaRecebida
@@ -947,7 +1001,6 @@ function renderConferenciaEntrada() {
         <td>${escapeHtml(extra.descrProd)}</td>
         <td><span class="badge badge-red">FORA DA NOTA</span></td>
         <td>${escapeHtml(extra.codVol)}</td>
-        ${mostrarEsperado ? `<td><strong>0</strong></td>` : ''}
         <td>
           <input
             type="number"
@@ -958,7 +1011,7 @@ function renderConferenciaEntrada() {
             onchange="ajustarQtdConferida(${extra.codProd}, this.value, true)"
           />
         </td>
-        <td><span class="badge badge-red">Item não pertence à nota (+${extra.qtdConferida})</span></td>
+        <td><span class="badge badge-red">⚠ Item não pertence à nota</span></td>
         <td>
           <button type="button" class="btn-danger-sm" onclick="ajustarQtdConferida(${extra.codProd}, 0, true)">
             Remover
@@ -1022,20 +1075,18 @@ async function verificarELancarRecebimento() {
 
     if (!res.recebido100 || !res.sucesso) {
       playSound('error');
-      state.entrada.mostrarQtdNota = true;
       state.entrada.ultimoResultadoVerificacao = res.verificacao;
       renderConferenciaEntrada();
 
-      const qtdDiv = res.verificacao?.divergencias?.length || 0;
       banner.className = 'card verification-banner is-error';
       banner.innerHTML = `
         <div class="card-header" style="margin-bottom:6px">
-          <h2>❌ Conferência NÃO fechou 100% — Nota NÃO lançada</h2>
-          <span class="badge badge-red">${qtdDiv} divergência(s) encontrada(s)</span>
+          <h2>❌ Conferência divergente — Nota NÃO lançada</h2>
+          <span class="badge badge-red">Conferência Cega</span>
         </div>
         <p>
-          Verifique os itens destacados em vermelho na tabela abaixo (faltas, sobras ou itens não bipados).
-          Reconte os produtos na loja e clique novamente em <strong>OK — Verificar 100% e Lançar Nota</strong>.
+          A contagem informada não bateu 100% com a nota. Reconte fisicamente os itens destacados em vermelho
+          e clique novamente em <strong>OK — Verificar 100% e Lançar Nota</strong>.
         </p>
       `;
       banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1336,7 +1387,7 @@ window.verItensNotaDashboard = async function verItensNotaDashboard(nunota) {
   rodape.innerHTML = '';
 
   try {
-    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}`);
+    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}&modo=detalhe`);
     const n = data.nota;
     const jaRec = data.recebimentoStatus?.jaRecebida;
 
@@ -1471,7 +1522,7 @@ window.imprimirRomaneioConferencia = async function imprimirRomaneioConferencia(
   win.document.write('<p style="font-family:sans-serif;padding:24px">Gerando Romaneio de Conferência...</p>');
 
   try {
-    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}`);
+    const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(nunota)}&modo=detalhe`);
     const n = data.nota;
     const itens = data.itens || [];
     const totalVolumes = itens.reduce((a, i) => a + Number(i.qtdEsperada || 0), 0);
