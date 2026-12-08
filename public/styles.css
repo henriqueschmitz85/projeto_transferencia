@@ -963,6 +963,17 @@ select:focus {
   gap: 12px;
 }
 
+.volume-summary-box {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 @media (max-width: 860px) {
   .route-grid {
     grid-template-columns: 1fr;

@@ -589,13 +589,12 @@ window.removerItemSaida = function removerItemSaida(codProd) {
   renderTabelaSaida();
 };
 
-async function emitirNotaTransferenciaSaida() {
+let etiquetasPendentesAposDanfe = null;
+
+function abrirModalVolumesAntesEmitir() {
   hideAlert();
   const codEmpOrig = Number(document.getElementById('saidaEmpOrig').value);
-  const codLocalOrig = Number(document.getElementById('saidaLocalOrig').value);
   const codEmpDest = Number(document.getElementById('saidaEmpDest').value);
-  const responsavel = document.getElementById('saidaResponsavel').value.trim();
-  const observacao = document.getElementById('saidaObs').value.trim();
 
   if (codEmpOrig === codEmpDest) {
     playSound('error');
@@ -610,18 +609,41 @@ async function emitirNotaTransferenciaSaida() {
 
   const origNome = document.getElementById('saidaEmpOrig').selectedOptions[0]?.textContent.trim();
   const destNome = document.getElementById('saidaEmpDest').selectedOptions[0]?.textContent.trim();
-  const totalVol = state.saida.itens.reduce((acc, i) => acc + i.qtd, 0);
+  const totalUnidades = state.saida.itens.reduce((acc, i) => acc + Number(i.qtd || 0), 0);
 
-  const confirmou = window.confirm(
-    `Confirmar emissão da Nota de Transferência no Sankhya (TOP 5001)?\n\n` +
-      `• Saindo de: ${origNome}\n` +
-      `• Indo para: ${destNome}\n` +
-      `• Itens: ${state.saida.itens.length} produto(s) (${totalVol} volumes)`
-  );
-  if (!confirmou) return;
+  document.getElementById('resumoEmissaoVolumes').innerHTML = `
+    <div><strong>Saindo de:</strong> ${escapeHtml(origNome)}</div>
+    <div><strong>Indo para:</strong> ${escapeHtml(destNome)}</div>
+    <div><strong>Itens bipados:</strong> ${state.saida.itens.length} produto(s) (${Number(totalUnidades.toFixed(4))} un.)</div>
+  `;
+
+  const inputVol = document.getElementById('inputQtdVolumesEmissao');
+  inputVol.value = '1';
+  document.getElementById('modalConfirmarVolumes').classList.remove('hidden');
+  setTimeout(() => {
+    inputVol.focus();
+    inputVol.select();
+  }, 40);
+}
+
+async function emitirNotaTransferenciaSaida(qtdVolumes) {
+  hideAlert();
+  const codEmpOrig = Number(document.getElementById('saidaEmpOrig').value);
+  const codLocalOrig = Number(document.getElementById('saidaLocalOrig').value);
+  const codEmpDest = Number(document.getElementById('saidaEmpDest').value);
+  const responsavel = document.getElementById('saidaResponsavel').value.trim();
+  const observacao = document.getElementById('saidaObs').value.trim();
+  const qtdVolInt = parseInt(qtdVolumes, 10);
+
+  if (!Number.isInteger(qtdVolInt) || qtdVolInt < 1) {
+    playSound('error');
+    showAlert('Informe uma quantidade de volumes válida (mínimo 1).', 'error');
+    return;
+  }
 
   if (responsavel) localStorage.setItem(STORAGE_OPERADOR, responsavel);
 
+  document.getElementById('modalConfirmarVolumes').classList.add('hidden');
   const btn = document.getElementById('btnEmitirNotaSaida');
   try {
     btn.disabled = true;
@@ -635,6 +657,7 @@ async function emitirNotaTransferenciaSaida() {
         codEmpDest,
         responsavel,
         observacao,
+        qtdVolumes: qtdVolInt,
         itens: state.saida.itens,
       }),
     });
@@ -644,6 +667,16 @@ async function emitirNotaTransferenciaSaida() {
     salvarRascunhoSaida();
     renderTabelaSaida();
     document.getElementById('saidaObs').value = '';
+
+    const numNotaFinal = res.numnota || res.nunota;
+    const totalVolFinal = res.qtdVolumes || qtdVolInt;
+    const dadosEtiqueta = {
+      destino: res.destino,
+      origem: res.origem,
+      numnota: String(numNotaFinal),
+      nunota: res.nunota,
+      qtdVolumes: totalVolFinal,
+    };
 
     const box = document.getElementById('saidaResultadoNota');
     box.classList.remove('hidden');
@@ -665,12 +698,12 @@ async function emitirNotaTransferenciaSaida() {
           <strong>${res.nunota}</strong>
         </div>
         <div class="receipt-stat">
-          <small>Rota</small>
-          <strong style="font-size:0.98rem">${escapeHtml(res.origem)} ➔ ${escapeHtml(res.destino)}</strong>
+          <small>Volumes</small>
+          <strong>${totalVolFinal} vol.</strong>
         </div>
         <div class="receipt-stat">
-          <small>Valor Transferência</small>
-          <strong>R$ ${Number(res.vlrNota || 0).toFixed(2)}</strong>
+          <small>Rota</small>
+          <strong style="font-size:0.98rem">${escapeHtml(res.origem)} ➔ ${escapeHtml(res.destino)}</strong>
         </div>
       </div>
       ${
@@ -682,8 +715,11 @@ async function emitirNotaTransferenciaSaida() {
         <button type="button" class="btn btn-success" onclick="abrirImpressaoDanfe(${res.nunota}, '${res.numnota || ''}')">
           🖨️ Imprimir Nota Fiscal (DANFE PDF)
         </button>
+        <button type="button" class="btn btn-primary" onclick="abrirModalEtiquetasVolumes(${JSON.stringify(dadosEtiqueta).replace(/"/g, '&quot;')})">
+          🏷️ Imprimir Etiquetas (10×8cm • ${totalVolFinal} vol.)
+        </button>
         <button type="button" class="btn btn-outline" onclick="imprimirRomaneioConferencia(${res.nunota})">
-          📋 Imprimir Romaneio de Conferência
+          📋 Imprimir Romaneio
         </button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="abrirNotaNoRecebimento(${res.numnota || res.nunota}, ${codEmpDest})">
           Abrir no Recebimento
@@ -693,7 +729,12 @@ async function emitirNotaTransferenciaSaida() {
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
     if (document.getElementById('saidaAutoImprimir')?.checked) {
-      abrirImpressaoDanfe(res.nunota, res.numnota || '');
+      // Guarda as etiquetas para explodir na tela automaticamente assim que fechar/terminar o DANFE
+      etiquetasPendentesAposDanfe = dadosEtiqueta;
+      abrirImpressaoDanfe(res.nunota, res.numnota || '', dadosEtiqueta);
+    } else {
+      // Explode as etiquetas 10x8cm diretamente na tela
+      abrirModalEtiquetasVolumes(dadosEtiqueta);
     }
   } catch (err) {
     playSound('error');
@@ -1432,6 +1473,9 @@ window.verItensNotaDashboard = async function verItensNotaDashboard(nunota) {
         <button type="button" class="btn btn-success btn-sm" onclick="document.getElementById('modalItensNotaDash').classList.add('hidden'); abrirImpressaoDanfe(${n.nunota}, '${n.numnota}')">
           🖨️ Imprimir DANFE (PDF)
         </button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="reimprimirEtiquetasDashboard('${escapeHtml(n.nomeEmpDestinoEsperado || 'Loja Destino')}', '${escapeHtml(n.nomeEmpOrigem || '')}', '${n.numnota || n.nunota}', ${n.nunota})">
+          🏷️ Etiquetas (10×8cm)
+        </button>
         <button type="button" class="btn btn-outline btn-sm" onclick="imprimirRomaneioConferencia(${n.nunota})">
           📋 Imprimir Romaneio
         </button>
@@ -1457,7 +1501,7 @@ window.verItensNotaDashboard = async function verItensNotaDashboard(nunota) {
 // ============================================================================
 let nunotaDanfeAtivo = null;
 
-window.abrirImpressaoDanfe = function abrirImpressaoDanfe(nunota, numnota = '') {
+window.abrirImpressaoDanfe = function abrirImpressaoDanfe(nunota, numnota = '', dadosEtiqueta = null) {
   nunotaDanfeAtivo = Number(nunota);
   const token = obterTokenSalvo();
   const urlPdf = `${API_BASE}/api/notas/${encodeURIComponent(nunota)}/danfe?auth=${encodeURIComponent(token)}`;
@@ -1467,7 +1511,231 @@ window.abrirImpressaoDanfe = function abrirImpressaoDanfe(nunota, numnota = '') 
     : `Impressão DANFE — NUNOTA ${nunota}`;
   document.getElementById('linkAbrirDanfeNovaAba').href = urlPdf;
   document.getElementById('iframeDanfePdf').src = urlPdf;
+
+  const btnEtq = document.getElementById('btnAbrirEtiquetasAposDanfe');
+  if (btnEtq) {
+    if (dadosEtiqueta) {
+      etiquetasPendentesAposDanfe = dadosEtiqueta;
+      btnEtq.textContent = `🏷️ Etiquetas 10×8cm (${dadosEtiqueta.qtdVolumes} vol.)`;
+      btnEtq.classList.remove('hidden');
+    } else {
+      etiquetasPendentesAposDanfe = null;
+      btnEtq.classList.add('hidden');
+    }
+  }
+
   document.getElementById('modalImpressaoDanfe').classList.remove('hidden');
+};
+
+window.reimprimirEtiquetasDashboard = function reimprimirEtiquetasDashboard(destino, origem, numnota, nunota) {
+  const qtdStr = window.prompt(`Quantos volumes deseja imprimir nas etiquetas da Nota ${numnota}?`, '1');
+  if (!qtdStr) return;
+  const qtd = parseInt(qtdStr, 10);
+  if (!Number.isInteger(qtd) || qtd < 1) {
+    showAlert('Informe um número inteiro válido de volumes (mínimo 1).', 'error');
+    return;
+  }
+  document.getElementById('modalItensNotaDash').classList.add('hidden');
+  abrirModalEtiquetasVolumes({ destino, origem, numnota, nunota, qtdVolumes: qtd });
+};
+
+/**
+ * Gera e exibe na tela as etiquetas 10cm x 8cm (100mm x 80mm):
+ * 1 página por volume: Loja de Destino, Número da Nota Fiscal, e "1 de N", "2 de N", ...
+ */
+window.abrirModalEtiquetasVolumes = function abrirModalEtiquetasVolumes({
+  destino,
+  origem = '',
+  numnota,
+  nunota,
+  qtdVolumes,
+}) {
+  const total = Math.max(1, parseInt(qtdVolumes, 10) || 1);
+  const nfTexto = String(numnota || nunota || '');
+  const destinoTexto = String(destino || 'LOJA DESTINO').toUpperCase();
+  const origemTexto = String(origem || 'UP MAIS').toUpperCase();
+  const dataHoje = new Date().toLocaleDateString('pt-BR');
+  const svgBarcode = gerarSvgCode128(nfTexto);
+
+  let paginasHtml = '';
+  for (let i = 1; i <= total; i++) {
+    paginasHtml += `
+      <div class="etiqueta">
+        <div class="topo">
+          <span>UP MAIS • TRANSFERÊNCIA</span>
+          <span>${escapeHtml(dataHoje)}</span>
+        </div>
+
+        <div class="bloco-destino">
+          <div class="rotulo">LOJA DE DESTINO</div>
+          <div class="valor-destino">${escapeHtml(destinoTexto)}</div>
+          <div class="origem-sub">Origem: ${escapeHtml(origemTexto)}</div>
+        </div>
+
+        <div class="bloco-meio">
+          <div class="bloco-nf">
+            <div class="rotulo">NOTA FISCAL</div>
+            <div class="valor-nf">NF ${escapeHtml(nfTexto)}</div>
+          </div>
+          <div class="bloco-vol">
+            <div class="rotulo">VOLUME</div>
+            <div class="valor-vol">${i} de ${total}</div>
+          </div>
+        </div>
+
+        <div class="bloco-barcode">
+          ${svgBarcode}
+        </div>
+      </div>
+    `;
+  }
+
+  const htmlDoc = `
+    <!DOCTYPE html>
+    <html lang="pt-BR">
+    <head>
+      <meta charset="UTF-8" />
+      <title>Etiquetas Volumes NF ${escapeHtml(nfTexto)}</title>
+      <style>
+        @page {
+          size: 100mm 80mm;
+          margin: 0;
+        }
+        * {
+          box-sizing: border-box;
+          margin: 0;
+          padding: 0;
+        }
+        body {
+          font-family: 'Segoe UI', Arial, sans-serif;
+          background: #cbd5e1;
+          color: #000;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 14px;
+          padding: 16px;
+        }
+        .etiqueta {
+          width: 100mm;
+          height: 80mm;
+          background: #fff;
+          border: 1.5px solid #000;
+          padding: 4mm 5mm;
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          overflow: hidden;
+          box-shadow: 0 4px 12px rgba(0,0,0,0.18);
+          page-break-after: always;
+          break-after: page;
+        }
+        .etiqueta:last-child {
+          page-break-after: auto;
+          break-after: auto;
+        }
+        .topo {
+          display: flex;
+          justify-content: space-between;
+          font-size: 9pt;
+          font-weight: 800;
+          border-bottom: 1.5px solid #000;
+          padding-bottom: 1.5mm;
+          letter-spacing: 0.3px;
+        }
+        .rotulo {
+          font-size: 7.5pt;
+          font-weight: 800;
+          letter-spacing: 0.6px;
+          color: #222;
+        }
+        .bloco-destino {
+          text-align: center;
+          padding: 1.5mm 0;
+          border-bottom: 1px dashed #000;
+        }
+        .valor-destino {
+          font-size: 17pt;
+          font-weight: 900;
+          line-height: 1.1;
+          margin-top: 1mm;
+          word-break: break-word;
+        }
+        .origem-sub {
+          font-size: 7.5pt;
+          margin-top: 1mm;
+          color: #333;
+        }
+        .bloco-meio {
+          display: flex;
+          justify-content: space-between;
+          align-items: stretch;
+          gap: 3mm;
+          padding: 2mm 0;
+        }
+        .bloco-nf, .bloco-vol {
+          flex: 1;
+          border: 1.5px solid #000;
+          border-radius: 2mm;
+          padding: 2mm;
+          text-align: center;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+        }
+        .bloco-vol {
+          background: #000;
+          color: #fff;
+        }
+        .bloco-vol .rotulo {
+          color: #e2e8f0;
+        }
+        .valor-nf {
+          font-size: 15pt;
+          font-weight: 900;
+          margin-top: 0.5mm;
+        }
+        .valor-vol {
+          font-size: 18pt;
+          font-weight: 900;
+          margin-top: 0.5mm;
+        }
+        .bloco-barcode {
+          text-align: center;
+          line-height: 0;
+        }
+        .bloco-barcode svg {
+          max-width: 86mm;
+          height: 11mm;
+        }
+        @media print {
+          body {
+            background: #fff;
+            padding: 0;
+            gap: 0;
+            display: block;
+          }
+          .etiqueta {
+            box-shadow: none;
+            border: 1px solid #000;
+          }
+        }
+      </style>
+    </head>
+    <body>
+      ${paginasHtml}
+    </body>
+    </html>
+  `;
+
+  document.getElementById('modalEtiquetasTitulo').textContent =
+    `🏷️ Etiquetas de Volumes (10cm × 8cm) — NF ${nfTexto}`;
+  document.getElementById('modalEtiquetasSub').textContent =
+    `${destinoTexto} • ${total} etiqueta(s): 1 de ${total} até ${total} de ${total}`;
+
+  const iframe = document.getElementById('iframeEtiquetasVolumes');
+  iframe.srcdoc = htmlDoc;
+  document.getElementById('modalEtiquetasVolumes').classList.remove('hidden');
 };
 
 // Gerador compacto de código de barras Code-128B em SVG puro (sem dependências externas)
@@ -2073,7 +2341,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  document.getElementById('btnEmitirNotaSaida').addEventListener('click', emitirNotaTransferenciaSaida);
+  document.getElementById('btnEmitirNotaSaida').addEventListener('click', abrirModalVolumesAntesEmitir);
+
+  document.getElementById('formConfirmarVolumesEmissao').addEventListener('submit', (e) => {
+    e.preventDefault();
+    emitirNotaTransferenciaSaida(document.getElementById('inputQtdVolumesEmissao').value);
+  });
+
+  document.getElementById('btnCancelarVolumesEmissao').addEventListener('click', () => {
+    document.getElementById('modalConfirmarVolumes').classList.add('hidden');
+  });
 
   // Recebimento / Conferência de Entrada
   document.getElementById('formBuscarNotaEntrada').addEventListener('submit', (e) => {
@@ -2136,6 +2413,37 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btnFecharModalDanfe').addEventListener('click', () => {
     document.getElementById('modalImpressaoDanfe').classList.add('hidden');
     document.getElementById('iframeDanfePdf').src = 'about:blank';
+
+    // Explode automaticamente as etiquetas 10x8cm logo depois de fechar o DANFE
+    if (etiquetasPendentesAposDanfe) {
+      const dadosEtq = etiquetasPendentesAposDanfe;
+      etiquetasPendentesAposDanfe = null;
+      abrirModalEtiquetasVolumes(dadosEtq);
+    }
+  });
+
+  document.getElementById('btnAbrirEtiquetasAposDanfe').addEventListener('click', () => {
+    const dadosEtq = etiquetasPendentesAposDanfe;
+    etiquetasPendentesAposDanfe = null;
+    document.getElementById('modalImpressaoDanfe').classList.add('hidden');
+    document.getElementById('iframeDanfePdf').src = 'about:blank';
+    if (dadosEtq) abrirModalEtiquetasVolumes(dadosEtq);
+  });
+
+  // Modal de impressão das Etiquetas 10cm x 8cm
+  document.getElementById('btnFecharModalEtiquetas').addEventListener('click', () => {
+    document.getElementById('modalEtiquetasVolumes').classList.add('hidden');
+    document.getElementById('iframeEtiquetasVolumes').srcdoc = '';
+  });
+
+  document.getElementById('btnImprimirIframeEtiquetas').addEventListener('click', () => {
+    const iframe = document.getElementById('iframeEtiquetasVolumes');
+    try {
+      iframe.contentWindow.focus();
+      iframe.contentWindow.print();
+    } catch (_) {
+      showAlert('Não foi possível abrir o diálogo de impressão. Tente novamente.', 'error');
+    }
   });
 
   document.getElementById('btnImprimirIframeDanfe').addEventListener('click', () => {

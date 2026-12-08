@@ -719,6 +719,43 @@
     </div>
   </div>
 
+  <!-- MODAL DE CONFIRMAÇÃO DE VOLUMES ANTES DE EMITIR A NOTA -->
+  <div id="modalConfirmarVolumes" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:480px">
+      <div class="card-header" style="margin-bottom:4px">
+        <div>
+          <h3>Informar Quantidade de Volumes</h3>
+          <p class="sub-hint">Essa quantidade será gravada na NF-e e usada para gerar as etiquetas (10cm × 8cm).</p>
+        </div>
+      </div>
+
+      <div id="resumoEmissaoVolumes" class="volume-summary-box"></div>
+
+      <form id="formConfirmarVolumesEmissao" class="login-form">
+        <div>
+          <label for="inputQtdVolumesEmissao">Quantidade de Volumes (Caixas / Fardos)</label>
+          <input
+            type="number"
+            id="inputQtdVolumesEmissao"
+            class="qty-big-input"
+            style="width:100% !important"
+            min="1"
+            max="500"
+            step="1"
+            value="1"
+            required
+          />
+        </div>
+        <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:6px;">
+          <button type="button" id="btnCancelarVolumesEmissao" class="btn btn-ghost">Cancelar</button>
+          <button type="submit" id="btnConfirmarEmitirComVolumes" class="btn btn-success">
+            Confirmar e Emitir Nota
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- MODAL DE PRÉ-VISUALIZAÇÃO E IMPRESSÃO DO DANFE OFICIAL -->
   <div id="modalImpressaoDanfe" class="modal-backdrop hidden">
     <div class="modal-card modal-danfe">
@@ -731,6 +768,9 @@
           <button type="button" id="btnImprimirIframeDanfe" class="btn btn-success btn-sm">
             🖨️ Imprimir DANFE
           </button>
+          <button type="button" id="btnAbrirEtiquetasAposDanfe" class="btn btn-primary btn-sm hidden">
+            🏷️ Imprimir Etiquetas (10×8cm)
+          </button>
           <a id="linkAbrirDanfeNovaAba" href="#" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="text-decoration:none">
             ↗ Nova Aba / Baixar PDF
           </a>
@@ -742,6 +782,27 @@
       </div>
       <div class="danfe-frame-wrap">
         <iframe id="iframeDanfePdf" title="Visualização do DANFE"></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DE ETIQUETAS DE VOLUMES (10cm x 8cm) -->
+  <div id="modalEtiquetasVolumes" class="modal-backdrop hidden">
+    <div class="modal-card modal-danfe" style="max-width:760px">
+      <div class="card-header" style="margin-bottom:4px">
+        <div>
+          <h3 id="modalEtiquetasTitulo">🏷️ Etiquetas de Volumes (10cm × 8cm)</h3>
+          <p id="modalEtiquetasSub" class="sub-hint">Prontas para impressora térmica 100mm × 80mm</p>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btnImprimirIframeEtiquetas" class="btn btn-success btn-sm">
+            🖨️ Imprimir Todas as Etiquetas
+          </button>
+          <button type="button" id="btnFecharModalEtiquetas" class="btn btn-ghost btn-sm">✕ Fechar</button>
+        </div>
+      </div>
+      <div class="danfe-frame-wrap" style="background:#e2e8f0">
+        <iframe id="iframeEtiquetasVolumes" title="Pré-visualização das Etiquetas 10x8cm"></iframe>
       </div>
     </div>
   </div>

@@ -609,11 +609,17 @@ async function emitirNotaSaida({
   codEmpDest,
   responsavel = '',
   observacao = '',
+  qtdVolumes,
   itens = [],
 }) {
   const empOrig = Number(codEmpOrig);
   const empDest = Number(codEmpDest);
   const localOrig = Number(codLocalOrig) || DEFAULT_LOCAL_BY_EMP[empOrig] || 101000;
+  const qtdVolInformada = Number(qtdVolumes);
+
+  if (qtdVolumes !== undefined && qtdVolumes !== null && (!Number.isInteger(qtdVolInformada) || qtdVolInformada < 1)) {
+    throw new Error('Informe uma quantidade válida de volumes (número inteiro maior ou igual a 1).');
+  }
 
   if (!empOrig || !empDest) {
     throw new Error('Selecione a loja de origem e a loja de destino.');
@@ -697,6 +703,11 @@ async function emitirNotaSaida({
     .filter(Boolean)
     .join(' - ');
 
+  const qtdVolFinal =
+    Number.isInteger(qtdVolInformada) && qtdVolInformada >= 1
+      ? qtdVolInformada
+      : Math.max(1, Math.round(totalVolumes));
+
   const cabecalho = {
     NUNOTA: {},
     CODEMP: { $: String(empOrig) },
@@ -712,7 +723,7 @@ async function emitirNotaSaida({
     CODVEND: { $: '0' },
     CIF_FOB: { $: 'C' },
     TIPFRETE: { $: 'N' },
-    QTDVOL: { $: String(Math.round(totalVolumes)) },
+    QTDVOL: { $: String(qtdVolFinal) },
     AD_CDCENTROCUSTO: { $: '1' },
     AD_FLPEDIDOEXTRA: { $: 'N' },
     AD_FLENTREGAPROPRIA: { $: 'N' },
@@ -752,6 +763,7 @@ async function emitirNotaSaida({
     statusNfe: resumo?.STATUSNFE || null,
     chaveNfe: resumo?.CHAVENFE || null,
     vlrNota: Number(resumo?.VLRNOTA || 0),
+    qtdVolumes: qtdVolFinal,
     confirmada: confirmada || resumo?.STATUSNOTA === 'L',
     avisoConfirmacao,
     origem: origInfo.nomeFantasia,
