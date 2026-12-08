@@ -2352,6 +2352,99 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('modalConfirmarVolumes').classList.add('hidden');
   });
 
+  // Consulta rápida na tela de Expedição para reimprimir DANFE (PDF) e Etiquetas (10x8cm)
+  document.getElementById('btnAtalhoConsultaReimpressao')?.addEventListener('click', () => {
+    const card = document.getElementById('cardConsultaReimpressao');
+    card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => document.getElementById('inputConsultaNotaSaida')?.focus(), 200);
+  });
+
+  document.getElementById('formConsultaReimpressaoSaida')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const num = document.getElementById('inputConsultaNotaSaida').value.trim();
+    if (!num) return;
+
+    const btn = document.getElementById('btnConsultarReimpressaoSaida');
+    const box = document.getElementById('boxResultadoConsultaSaida');
+    box.classList.add('hidden');
+
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Consultando...';
+
+      const data = await apiFetch(`/api/recebimento/nota?numero=${encodeURIComponent(num)}&modo=detalhe`);
+      const n = data.nota;
+      const qtdVolNota = Math.max(1, parseInt(n.qtdVol || 1, 10) || 1);
+      const destinoNome = n.nomeEmpDestinoEsperado || 'Loja Destino';
+      const origemNome = n.nomeEmpOrigem || 'UP MAIS';
+
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="found-item-box" style="margin-top:0">
+          <div class="found-item-info">
+            <span class="found-kicker">NOTA LOCALIZADA NO SANKHYA</span>
+            <h3>Nota Nº ${n.numnota || n.nunota} (NUNOTA ${n.nunota})</h3>
+            <div class="found-meta">
+              <span><strong>Emissão:</strong> ${escapeHtml(n.dtNeg || '—')}</span>
+              <span><strong>Origem:</strong> ${escapeHtml(origemNome)}</span>
+              <span><strong>Destino:</strong> ${escapeHtml(destinoNome)}</span>
+              <span><strong>Volumes na Nota:</strong> ${qtdVolNota}</span>
+            </div>
+          </div>
+
+          <div style="display:flex; flex-direction:column; gap:10px; min-width:260px;">
+            <div style="display:flex; align-items:center; gap:8px;">
+              <label for="inputQtdEtiquetasReimpressao" style="margin:0; white-space:nowrap;">Qtd. Etiquetas:</label>
+              <input
+                type="number"
+                id="inputQtdEtiquetasReimpressao"
+                class="inline-qty-input"
+                min="1"
+                max="500"
+                step="1"
+                value="${qtdVolNota}"
+              />
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-success btn-sm" onclick="abrirImpressaoDanfe(${n.nunota}, '${n.numnota || ''}')">
+                🖨️ Reimprimir DANFE (PDF)
+              </button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnReimprimirEtiquetasConsulta">
+                🏷️ Reimprimir Etiquetas (10×8cm)
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" onclick="imprimirRomaneioConferencia(${n.nunota})">
+                📋 Romaneio
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('btnReimprimirEtiquetasConsulta').onclick = () => {
+        const qtdVal = parseInt(document.getElementById('inputQtdEtiquetasReimpressao').value, 10);
+        if (!Number.isInteger(qtdVal) || qtdVal < 1) {
+          showAlert('Informe uma quantidade válida de etiquetas (mínimo 1).', 'error');
+          return;
+        }
+        abrirModalEtiquetasVolumes({
+          destino: destinoNome,
+          origem: origemNome,
+          numnota: String(n.numnota || n.nunota),
+          nunota: n.nunota,
+          qtdVolumes: qtdVal,
+        });
+      };
+
+      playSound('ok');
+    } catch (err) {
+      playSound('error');
+      showAlert(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔍 Consultar Nota';
+    }
+  });
+
   // Recebimento / Conferência de Entrada
   document.getElementById('formBuscarNotaEntrada').addEventListener('submit', (e) => {
     e.preventDefault();

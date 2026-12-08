@@ -148,7 +148,12 @@
       <div class="card route-card">
         <div class="card-header">
           <h2>1. Origem e Destino da Transferência</h2>
-          <span class="badge badge-blue">Emissão Nota Saída • TOP 5001</span>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <button type="button" id="btnAtalhoConsultaReimpressao" class="btn btn-outline btn-sm">
+              🖨️ Consultar / Reimprimir Nota
+            </button>
+            <span class="badge badge-blue">Emissão Nota Saída • TOP 5001</span>
+          </div>
         </div>
 
         <div class="route-grid">
@@ -294,6 +299,35 @@
 
       <!-- RESULTADO EMISSÃO SAÍDA -->
       <div id="saidaResultadoNota" class="card success-receipt hidden"></div>
+
+      <!-- CONSULTA RÁPIDA DE NOTA PARA REIMPRESSÃO (DANFE PDF + ETIQUETAS 10x8cm) -->
+      <div id="cardConsultaReimpressao" class="card">
+        <div class="card-header">
+          <div>
+            <h2>4. Consultar Nota Emitida — Reimprimir DANFE e Etiquetas (10×8cm)</h2>
+            <p class="sub-hint">Informe o número da nota fiscal (NUMNOTA ou NUNOTA) para reimprimir o PDF oficial ou as etiquetas de volumes.</p>
+          </div>
+          <span class="badge badge-blue">Consulta & Reimpressão</span>
+        </div>
+
+        <form id="formConsultaReimpressaoSaida" class="scan-bar" autocomplete="off">
+          <div class="scan-input-wrap">
+            <label for="inputConsultaNotaSaida">Número da Nota Fiscal (NUMNOTA ou NUNOTA)</label>
+            <input
+              type="text"
+              id="inputConsultaNotaSaida"
+              class="barcode-input"
+              placeholder="Ex.: 121915"
+              required
+            />
+          </div>
+          <button type="submit" id="btnConsultarReimpressaoSaida" class="btn btn-primary">
+            🔍 Consultar Nota
+          </button>
+        </form>
+
+        <div id="boxResultadoConsultaSaida" class="hidden" style="margin-top:16px"></div>
+      </div>
     </section>
 
     <!-- ========================================================= -->

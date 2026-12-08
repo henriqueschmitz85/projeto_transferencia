@@ -943,6 +943,7 @@ async function buscarNotaParaRecebimento({ numero, codEmpDestino }) {
       statusNfe: notaEscolhida.STATUSNFE,
       chaveNfe: notaEscolhida.CHAVENFE || null,
       vlrNota: Number(notaEscolhida.VLRNOTA || 0),
+      qtdVol: Number(notaEscolhida.QTDVOL || 1),
       dtNeg: cleanDateDisplay(notaEscolhida.DTNEG),
       observacao: notaEscolhida.OBSERVACAO || '',
       codEmpOrigem: Number(notaEscolhida.CODEMP),
