@@ -1689,7 +1689,8 @@ function renderizarDashboardLocal() {
     }
 
     if (termo) {
-      const texto = `${n.numnota} ${n.nunota} ${n.nunotaEntrada || ''} ${n.origem} ${n.destino}`.toLowerCase();
+      const tagDevolucao = n.ehDevolucaoErroTransferencia ? 'devolucao erro transferencia ajuste divergencia' : '';
+      const texto = `${n.numnota} ${n.nunota} ${n.nunotaEntrada || ''} ${n.origem} ${n.destino} ${tagDevolucao}`.toLowerCase();
       if (!texto.includes(termo)) return false;
     }
     return true;
@@ -1729,14 +1730,33 @@ function renderizarDashboardLocal() {
           ? `<span class="badge badge-blue">Pré-nota ${t.nunotaEntrada}</span>`
           : `<span style="color:#94a3b8">—</span>`;
 
+      const ehDevolucaoErro =
+        Boolean(t.ehDevolucaoErroTransferencia) ||
+        /ajuste autom[aá]tico de diverg[eê]ncia|devolu[cç][aã]o de erro de transfer[eê]ncia/i.test(
+          String(t.observacaoSaida || '')
+        );
+
+      const rowClass = ehDevolucaoErro
+        ? 'row-devolucao-erro'
+        : t.conferida
+          ? 'row-ok'
+          : t.diasEmAberto >= 2
+            ? 'row-divergente'
+            : '';
+
+      const seloDevolucao = ehDevolucaoErro
+        ? `<div style="margin-top:4px"><span class="badge badge-purple">🔁 Devolução de erro de transferência</span></div>`
+        : '';
+
       return `
-        <tr class="${t.conferida ? 'row-ok' : t.diasEmAberto >= 2 ? 'row-divergente' : ''}">
+        <tr class="${rowClass}">
           <td><strong>${t.numnota}</strong></td>
           <td>${t.nunota}</td>
           <td>${escapeHtml(t.dtNeg)}</td>
           <td>
             <div style="font-size:0.84rem">${escapeHtml(t.origem)}</div>
             <div style="font-weight:700;color:#0f172a">➔ ${escapeHtml(t.destino)}</div>
+            ${seloDevolucao}
           </td>
           <td>${t.qtdVol}</td>
           <td>${formatMoeda(t.vlrNota)}</td>

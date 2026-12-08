@@ -1369,7 +1369,7 @@ async function lancarNotaEntrada({
           codLocalOrig: localDestFinal,
           codEmpDest: dadosSaida.nota.codEmpOrigem,
           responsavel,
-          observacao: `Ajuste automático de divergência (itens recebidos a menos na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
+          observacao: `Devolução de erro de transferência - Ajuste automático de divergência (itens recebidos a menos na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
           qtdVolumes: 1,
           itens: itensFalta,
         });
@@ -1408,7 +1408,7 @@ async function lancarNotaEntrada({
           codLocalOrig: localOrigemPadrao,
           codEmpDest: empDestFinal,
           responsavel,
-          observacao: `Ajuste automático de divergência (itens recebidos a mais na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
+          observacao: `Devolução de erro de transferência - Ajuste automático de divergência (itens recebidos a mais na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
           qtdVolumes: 1,
           itens: itensSobra,
         });
@@ -1580,6 +1580,12 @@ async function obterDashboardTransferencias({
         ? Math.max(0, Math.floor((hoje.getTime() - dtEmissaoObj.getTime()) / (1000 * 60 * 60 * 24)))
         : 0;
 
+    const obsSaida = String(r.OBSERVACAO || '');
+    const ehDevolucaoErroTransferencia =
+      /ajuste autom[aá]tico de diverg[eê]ncia|devolu[cç][aã]o de erro de transfer[eê]ncia/i.test(
+        obsSaida
+      );
+
     return {
       nunota: Number(r.NUNOTA),
       numnota: Number(r.NUMNOTA),
@@ -1593,7 +1599,8 @@ async function obterDashboardTransferencias({
       vlrNota: Number(r.VLRNOTA || 0),
       qtdVol: Number(r.QTDVOL || 0),
       statusNfe: r.STATUSNFE || null,
-      observacaoSaida: r.OBSERVACAO || '',
+      observacaoSaida: obsSaida,
+      ehDevolucaoErroTransferencia,
       conferida,
       preNotaPendente,
       situacao: conferida ? 'CONFERIDA' : 'NAO_CONFERIDA',

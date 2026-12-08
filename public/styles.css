@@ -196,6 +196,13 @@ body {
   color: var(--warning);
 }
 
+.badge-purple {
+  background: #7c3aed;
+  color: #ffffff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
 .summary-pills {
   display: flex;
   align-items: center;
@@ -477,6 +484,18 @@ select:focus {
 
 .data-table tr.row-ok {
   background: #f0fdf4;
+}
+
+.data-table tr.row-devolucao-erro {
+  background: #f3e8ff;
+}
+
+.data-table tr.row-devolucao-erro td:first-child {
+  box-shadow: inset 5px 0 0 #7c3aed;
+}
+
+.data-table tr.row-devolucao-erro:hover {
+  background: #e9d5ff;
 }
 
 .empty-row td {
