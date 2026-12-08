@@ -1113,6 +1113,8 @@ async function lancarNotaEntrada({
   responsavel = '',
   itensConferidos = [],
   itensExtras = [],
+  etapa = 'CONTAGEM',
+  primeiraContagem = null,
 }) {
   const dadosSaida = await buscarNotaParaRecebimento({
     numero: nunotaSaida,
@@ -1152,13 +1154,54 @@ async function lancarNotaEntrada({
   }
 
   const verificacao = verificarConferencia(dadosSaida.itens, itensConferidos, itensExtras);
+  let divergenciaConfirmada = false;
+
   if (!verificacao.recebido100) {
-    return {
-      sucesso: false,
-      recebido100: false,
-      mensagem: `Conferência divergente (${verificacao.divergencias.length} item(ns) com diferença). Corrija antes de lançar a nota.`,
-      verificacao,
-    };
+    if (etapa !== 'RECONTAGEM' || !primeiraContagem) {
+      return {
+        sucesso: false,
+        recebido100: false,
+        requerRecontagem: true,
+        mensagem:
+          'Foram encontradas divergências na conferência. Realize a recontagem física apenas dos itens divergentes.',
+        verificacao,
+      };
+    }
+
+    const mapaPrimeira = new Map();
+    for (const c of primeiraContagem.itensConferidos || []) {
+      const cp = Number(c.codProd);
+      const q = Number(c.qtdConferida || 0);
+      if (cp > 0) mapaPrimeira.set(cp, Number(((mapaPrimeira.get(cp) || 0) + q).toFixed(4)));
+    }
+    for (const ex of primeiraContagem.itensExtras || []) {
+      const cp = Number(ex.codProd);
+      const q = Number(ex.qtdConferida || 0);
+      if (cp > 0) mapaPrimeira.set(cp, Number(((mapaPrimeira.get(cp) || 0) + q).toFixed(4)));
+    }
+
+    const todosConfirmadosNaRecontagem =
+      verificacao.divergencias.length > 0 &&
+      verificacao.divergencias.every((d) => {
+        const qtdPrimeira = Number((mapaPrimeira.get(Number(d.codProd)) || 0).toFixed(4));
+        const qtdRecontada = Number((d.qtdConferida || 0).toFixed(4));
+        return Math.abs(qtdPrimeira - qtdRecontada) < 0.0001;
+      });
+
+    if (!todosConfirmadosNaRecontagem) {
+      return {
+        sucesso: false,
+        recebido100: false,
+        requerRecontagem: true,
+        recontagemDivergiuDaPrimeira: true,
+        mensagem:
+          'A recontagem de um ou mais itens ficou diferente da 1ª contagem e ainda diverge da nota. Reconte novamente os itens divergentes para confirmar a quantidade física real.',
+        verificacao,
+      };
+    }
+
+    // Recontagem bateu 100% com a 1ª contagem -> divergência física confirmada!
+    divergenciaConfirmada = true;
   }
 
   const localDestFinal =
@@ -1166,6 +1209,12 @@ async function lancarNotaEntrada({
     dadosSaida.nota.codLocalDestinoPadrao ||
     DEFAULT_LOCAL_BY_EMP[empDestFinal] ||
     101000;
+
+  let nunotaEntradaFinal = null;
+  let numnotaEntradaFinal = dadosSaida.nota.numnota;
+  let statusNotaEntradaFinal = 'A';
+  let confirmadaEntrada = false;
+  let avisoConfirmacao = null;
 
   if (dadosSaida.recebimentoStatus.nunotaEntradaPendente) {
     const nunotaPend = dadosSaida.recebimentoStatus.nunotaEntradaPendente;
@@ -1178,110 +1227,229 @@ async function lancarNotaEntrada({
     if (itensPend.length > 0) {
       await confirmarNota(nunotaPend);
       const resumo = await obterResumoNota(nunotaPend);
-      return {
-        sucesso: true,
-        recebido100: true,
-        nunotaEntrada: nunotaPend,
-        numnota: Number(resumo?.NUMNOTA || dadosSaida.nota.numnota),
-        statusNota: resumo?.STATUSNOTA || 'L',
-        verificacao,
-      };
-    }
-
-    // Pré-nota pendente está vazia (sem produtos): remove o rascunho vazio e cria a nota completa abaixo
-    try {
-      await callService('mge', 'CRUDServiceProvider.removeRecord', {
-        entity: {
-          rootEntity: 'CabecalhoNota',
-          pk: { NUNOTA: { $: String(nunotaPend) } },
-        },
-      });
-    } catch (_) {
-      // Caso não seja possível remover o rascunho vazio, segue com a inclusão da entrada completa
+      nunotaEntradaFinal = Number(nunotaPend);
+      numnotaEntradaFinal = Number(resumo?.NUMNOTA || dadosSaida.nota.numnota);
+      statusNotaEntradaFinal = resumo?.STATUSNOTA || 'L';
+      confirmadaEntrada = true;
+    } else {
+      // Pré-nota pendente está vazia (sem produtos): remove o rascunho vazio e cria a nota completa abaixo
+      try {
+        await callService('mge', 'CRUDServiceProvider.removeRecord', {
+          entity: {
+            rootEntity: 'CabecalhoNota',
+            pk: { NUNOTA: { $: String(nunotaPend) } },
+          },
+        });
+      } catch (_) {
+        // Caso não seja possível remover o rascunho vazio, segue com a inclusão da entrada completa
+      }
     }
   }
 
-  const totalVol = dadosSaida.linhasOriginais.reduce((acc, i) => acc + Number(i.qtdNeg || 0), 0);
-  const hoje = formatDateBR(new Date());
+  if (!nunotaEntradaFinal) {
+    const totalVol = dadosSaida.linhasOriginais.reduce((acc, i) => acc + Number(i.qtdNeg || 0), 0);
+    const hoje = formatDateBR(new Date());
 
-  const cabecalhoEntrada = {
-    NUNOTA: {},
-    CODEMP: { $: String(empDestFinal) },
-    CODEMPNEGOC: { $: String(empDestFinal) },
-    CODPARC: { $: String(dadosSaida.nota.codParcOrigem) },
-    NUMNOTA: { $: String(dadosSaida.nota.numnota) },
-    SERIENOTA: { $: String(dadosSaida.nota.serienota || '1') },
-    DTNEG: { $: hoje },
-    DTENTSAI: { $: hoje },
-    DTFATUR: { $: hoje },
-    CODTIPOPER: { $: '5005' },
-    TIPMOV: { $: 'C' },
-    CODTIPVENDA: { $: '1' },
-    CODNAT: { $: '3010101' },
-    CODCENCUS: { $: '10100' },
-    CODVEND: { $: '0' },
-    CIF_FOB: { $: 'C' },
-    TIPFRETE: { $: 'N' },
-    QTDVOL: { $: String(Math.round(totalVol)) },
-    AD_FLPEDIDOEXTRA: { $: 'N' },
-    AD_FLENTREGAPROPRIA: { $: 'N' },
-    OBSERVACAO: {
-      $: responsavel
+    const textoObs = divergenciaConfirmada
+      ? responsavel
+        ? `Entrada de transferência autorizada com divergência confirmada em recontagem por ${responsavel} (Ref. NUNOTA Saída ${dadosSaida.nota.nunota})`
+        : `Entrada de transferência autorizada com divergência confirmada em recontagem (Ref. NUNOTA Saída ${dadosSaida.nota.nunota})`
+      : responsavel
         ? `Entrada de transferência 100% conferida por ${responsavel} (Ref. NUNOTA Saída ${dadosSaida.nota.nunota})`
-        : `Entrada de transferência 100% conferida via Sistema (Ref. NUNOTA Saída ${dadosSaida.nota.nunota})`,
-    },
-  };
+        : `Entrada de transferência 100% conferida via Sistema (Ref. NUNOTA Saída ${dadosSaida.nota.nunota})`;
 
-  if (dadosSaida.nota.chaveNfe) {
-    cabecalhoEntrada.CHAVENFE = { $: String(dadosSaida.nota.chaveNfe) };
-  }
+    const cabecalhoEntrada = {
+      NUNOTA: {},
+      CODEMP: { $: String(empDestFinal) },
+      CODEMPNEGOC: { $: String(empDestFinal) },
+      CODPARC: { $: String(dadosSaida.nota.codParcOrigem) },
+      NUMNOTA: { $: String(dadosSaida.nota.numnota) },
+      SERIENOTA: { $: String(dadosSaida.nota.serienota || '1') },
+      DTNEG: { $: hoje },
+      DTENTSAI: { $: hoje },
+      DTFATUR: { $: hoje },
+      CODTIPOPER: { $: '5005' },
+      TIPMOV: { $: 'C' },
+      CODTIPVENDA: { $: '1' },
+      CODNAT: { $: '3010101' },
+      CODCENCUS: { $: '10100' },
+      CODVEND: { $: '0' },
+      CIF_FOB: { $: 'C' },
+      TIPFRETE: { $: 'N' },
+      QTDVOL: { $: String(Math.round(totalVol)) },
+      AD_FLPEDIDOEXTRA: { $: 'N' },
+      AD_FLENTREGAPROPRIA: { $: 'N' },
+      OBSERVACAO: { $: textoObs },
+    };
 
-  const itensEntrada = dadosSaida.linhasOriginais.map((linha) => ({
-    NUNOTA: {},
-    CODPROD: { $: String(linha.codProd) },
-    QTDNEG: { $: String(linha.qtdNeg) },
-    CODLOCALORIG: { $: String(localDestFinal) },
-    CODVOL: { $: String(linha.codVol || 'UN') },
-    CONTROLE: { $: ' ' },
-    PERCDESC: { $: '0' },
-    VLRUNIT: { $: String(Number(linha.vlrUnit.toFixed(4))) },
-    VLRTOT: { $: String(Number(linha.vlrTot.toFixed(2))) },
-  }));
+    if (dadosSaida.nota.chaveNfe) {
+      cabecalhoEntrada.CHAVENFE = { $: String(dadosSaida.nota.chaveNfe) };
+    }
 
-  const incRes = await callService('mgecom', 'CACSP.incluirNota', {
-    nota: {
-      cabecalho: cabecalhoEntrada,
-      itens: {
-        INFORMARPRECO: 'True',
-        item: itensEntrada,
+    const itensEntrada = dadosSaida.linhasOriginais.map((linha) => ({
+      NUNOTA: {},
+      CODPROD: { $: String(linha.codProd) },
+      QTDNEG: { $: String(linha.qtdNeg) },
+      CODLOCALORIG: { $: String(localDestFinal) },
+      CODVOL: { $: String(linha.codVol || 'UN') },
+      CONTROLE: { $: ' ' },
+      PERCDESC: { $: '0' },
+      VLRUNIT: { $: String(Number(linha.vlrUnit.toFixed(4))) },
+      VLRTOT: { $: String(Number(linha.vlrTot.toFixed(2))) },
+    }));
+
+    const incRes = await callService('mgecom', 'CACSP.incluirNota', {
+      nota: {
+        cabecalho: cabecalhoEntrada,
+        itens: {
+          INFORMARPRECO: 'True',
+          item: itensEntrada,
+        },
       },
-    },
-  });
+    });
 
-  const nunotaEntrada = incRes?.pk?.NUNOTA?.$ || incRes?.pk?.NUNOTA;
-  if (!nunotaEntrada) {
-    throw new Error(`Entrada criada, mas NUNOTA não retornado pelo Sankhya: ${JSON.stringify(incRes)}`);
+    const nunotaCriada = incRes?.pk?.NUNOTA?.$ || incRes?.pk?.NUNOTA;
+    if (!nunotaCriada) {
+      throw new Error(`Entrada criada, mas NUNOTA não retornado pelo Sankhya: ${JSON.stringify(incRes)}`);
+    }
+
+    try {
+      await confirmarNota(nunotaCriada);
+      confirmadaEntrada = true;
+    } catch (err) {
+      avisoConfirmacao = err.message;
+    }
+
+    const resumo = await obterResumoNota(nunotaCriada);
+    nunotaEntradaFinal = Number(nunotaCriada);
+    numnotaEntradaFinal = Number(resumo?.NUMNOTA || dadosSaida.nota.numnota);
+    statusNotaEntradaFinal = resumo?.STATUSNOTA || 'A';
+    confirmadaEntrada = confirmadaEntrada || resumo?.STATUSNOTA === 'L';
   }
 
-  let confirmada = false;
-  let avisoConfirmacao = null;
-  try {
-    await confirmarNota(nunotaEntrada);
-    confirmada = true;
-  } catch (err) {
-    avisoConfirmacao = err.message;
-  }
+  // Emissão automática das notas de ajuste (TOP 5001) quando houve divergência confirmada na recontagem
+  const notasAjusteEmitidas = [];
+  const errosNotasAjuste = [];
 
-  const resumo = await obterResumoNota(nunotaEntrada);
+  if (divergenciaConfirmada) {
+    const vlrUnitMap = new Map(
+      (dadosSaida.itens || []).map((it) => [Number(it.codProd), Number(it.vlrUnit || 0)])
+    );
+
+    const itensFalta = [];
+    const itensSobra = [];
+
+    for (const d of verificacao.divergencias) {
+      const cp = Number(d.codProd);
+      const diff = Number(d.diferenca || 0);
+      if (diff < 0) {
+        itensFalta.push({
+          codProd: cp,
+          descrProd: d.descrProd,
+          codVol: d.codVol || 'UN',
+          qtd: Number(Math.abs(diff).toFixed(4)),
+          vlrUnit: vlrUnitMap.get(cp) || 0,
+        });
+      } else if (diff > 0) {
+        itensSobra.push({
+          codProd: cp,
+          descrProd: d.descrProd,
+          codVol: d.codVol || 'UN',
+          qtd: Number(diff.toFixed(4)),
+          vlrUnit: vlrUnitMap.get(cp) || 0,
+        });
+      }
+    }
+
+    // 1) Itens que vieram A MENOS: emite TOP 5001 da Loja Destino -> Loja Origem para devolver o estoque que não chegou
+    if (itensFalta.length > 0) {
+      try {
+        const notaFalta = await emitirNotaTransferenciaSaida({
+          codEmpOrigem: empDestFinal,
+          codLocalOrigem: localDestFinal,
+          codEmpDestino: dadosSaida.nota.codEmpOrigem,
+          responsavel,
+          observacao: `Ajuste automático de divergência (itens recebidos a menos na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
+          qtdVolumes: 1,
+          itens: itensFalta,
+        });
+        notasAjusteEmitidas.push({
+          tipoAjuste: 'FALTA_RETORNO_ORIGEM',
+          titulo: 'Ajuste de Falta (Destino ➔ Origem)',
+          ...notaFalta,
+          itens: itensFalta.map((i) => ({
+            codProd: i.codProd,
+            descrProd: i.descrProd,
+            codVol: i.codVol,
+            qtd: i.qtd,
+          })),
+        });
+      } catch (err) {
+        errosNotasAjuste.push({
+          tipoAjuste: 'FALTA_RETORNO_ORIGEM',
+          titulo: 'Ajuste de Falta (Destino ➔ Origem)',
+          erro: err.message,
+          itens: itensFalta.map((i) => ({
+            codProd: i.codProd,
+            descrProd: i.descrProd,
+            codVol: i.codVol,
+            qtd: i.qtd,
+          })),
+        });
+      }
+    }
+
+    // 2) Itens que vieram A MAIS: emite TOP 5001 da Loja Origem -> Loja Destino para regularizar o excedente recebido
+    if (itensSobra.length > 0) {
+      try {
+        const localOrigemPadrao = DEFAULT_LOCAL_BY_EMP[dadosSaida.nota.codEmpOrigem] || 101000;
+        const notaSobra = await emitirNotaTransferenciaSaida({
+          codEmpOrigem: dadosSaida.nota.codEmpOrigem,
+          codLocalOrigem: localOrigemPadrao,
+          codEmpDestino: empDestFinal,
+          responsavel,
+          observacao: `Ajuste automático de divergência (itens recebidos a mais na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
+          qtdVolumes: 1,
+          itens: itensSobra,
+        });
+        notasAjusteEmitidas.push({
+          tipoAjuste: 'SOBRA_COMPLEMENTO_DESTINO',
+          titulo: 'Ajuste de Sobra (Origem ➔ Destino)',
+          ...notaSobra,
+          itens: itensSobra.map((i) => ({
+            codProd: i.codProd,
+            descrProd: i.descrProd,
+            codVol: i.codVol,
+            qtd: i.qtd,
+          })),
+        });
+      } catch (err) {
+        errosNotasAjuste.push({
+          tipoAjuste: 'SOBRA_COMPLEMENTO_DESTINO',
+          titulo: 'Ajuste de Sobra (Origem ➔ Destino)',
+          erro: err.message,
+          itens: itensSobra.map((i) => ({
+            codProd: i.codProd,
+            descrProd: i.descrProd,
+            codVol: i.codVol,
+            qtd: i.qtd,
+          })),
+        });
+      }
+    }
+  }
 
   return {
     sucesso: true,
-    recebido100: true,
-    nunotaEntrada: Number(nunotaEntrada),
-    numnota: Number(resumo?.NUMNOTA || dadosSaida.nota.numnota),
-    statusNota: resumo?.STATUSNOTA || 'A',
-    confirmada: confirmada || resumo?.STATUSNOTA === 'L',
+    recebido100: !divergenciaConfirmada,
+    divergenciaConfirmada,
+    nunotaEntrada: nunotaEntradaFinal,
+    numnota: numnotaEntradaFinal,
+    statusNota: statusNotaEntradaFinal,
+    confirmada: confirmadaEntrada,
     avisoConfirmacao,
+    notasAjusteEmitidas,
+    errosNotasAjuste,
     verificacao,
   };
 }

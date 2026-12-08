@@ -14,6 +14,11 @@ const state = {
     produtoAtual: null,
     mostrarQtdNota: false,
     ultimoResultadoVerificacao: null,
+    etapa: 'CONTAGEM', // 'CONTAGEM' | 'RECONTAGEM'
+    primeiraContagem: null, // { conferidos: {}, extras: {} }
+    codProdsDivergentes: [],
+    mostrarTodosNaRecontagem: false,
+    salvandoTimer: null,
   },
 };
 
@@ -219,6 +224,7 @@ function switchTab(tabName) {
   if (tabName === 'saida') {
     setTimeout(() => document.getElementById('inputBarcodeSaida').focus(), 60);
   } else if (tabName === 'entrada') {
+    carregarConferenciasEmAndamento();
     if (state.entrada.nota && !state.entrada.recebimentoStatus?.jaRecebida) {
       setTimeout(() => document.getElementById('inputBarcodeEntrada').focus(), 60);
     } else {
@@ -748,6 +754,128 @@ async function emitirNotaTransferenciaSaida(qtdVolumes) {
 // ============================================================================
 // ABA 2: RECEBIMENTO E CONFERÊNCIA DE ENTRADA
 // ============================================================================
+function atualizarStatusSalvamentoUI(texto) {
+  const el = document.getElementById('confStatusSalvo');
+  if (el) el.textContent = texto || '';
+}
+
+function clonarEstadoContagem(conferidos, extras) {
+  const confClone = {};
+  for (const [k, v] of Object.entries(conferidos || {})) {
+    const num = Number(v || 0);
+    if (num > 0) confClone[String(k)] = Number(num.toFixed(4));
+  }
+  const extrasClone = {};
+  for (const [k, v] of Object.entries(extras || {})) {
+    if (v && Number(v.qtdConferida || 0) > 0) {
+      extrasClone[String(k)] = {
+        codProd: Number(v.codProd || k),
+        descrProd: v.descrProd || `Produto ${k}`,
+        codVol: v.codVol || 'UN',
+        qtdConferida: Number(Number(v.qtdConferida).toFixed(4)),
+      };
+    }
+  }
+  return { conferidos: confClone, extras: extrasClone };
+}
+
+function salvarConferenciaServidor(imediato = false) {
+  if (!state.entrada.nota || state.entrada.recebimentoStatus?.jaRecebida) return;
+
+  if (state.entrada.salvandoTimer) {
+    clearTimeout(state.entrada.salvandoTimer);
+    state.entrada.salvandoTimer = null;
+  }
+
+  const executar = async () => {
+    if (!state.entrada.nota || state.entrada.recebimentoStatus?.jaRecebida) return;
+    try {
+      atualizarStatusSalvamentoUI('Salvando progresso...');
+      await apiFetch('/api/recebimento/conferencia/salvar', {
+        method: 'POST',
+        body: JSON.stringify({
+          nunotaSaida: state.entrada.nota.nunota,
+          numnota: state.entrada.nota.numnota,
+          codEmpOrigem: state.entrada.nota.codEmpOrigem,
+          nomeEmpOrigem: state.entrada.nota.nomeEmpOrigem,
+          codEmpDestino: Number(document.getElementById('entradaEmpDest').value || state.entrada.nota.codEmpDestinoEsperado || 0),
+          nomeEmpDestino: state.entrada.nota.nomeEmpDestinoEsperado || '',
+          codLocalDestino: Number(document.getElementById('entradaLocalDest').value || 0),
+          conferidos: state.entrada.conferidos,
+          extras: state.entrada.extras,
+          etapa: state.entrada.etapa,
+          primeiraContagem: state.entrada.primeiraContagem,
+          codProdsDivergentes: state.entrada.codProdsDivergentes,
+        }),
+      });
+      const hora = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      atualizarStatusSalvamentoUI(`💾 Progresso salvo automaticamente (${hora})`);
+      carregarConferenciasEmAndamento();
+    } catch (_) {
+      atualizarStatusSalvamentoUI('⚠️ Não foi possível sincronizar agora (tentará novamente no próximo bip)');
+    }
+  };
+
+  if (imediato) {
+    executar();
+  } else {
+    state.entrada.salvandoTimer = setTimeout(executar, 350);
+  }
+}
+
+async function carregarConferenciasEmAndamento() {
+  const card = document.getElementById('cardConferenciasEmAndamento');
+  const listaEl = document.getElementById('listaConferenciasSalvas');
+  if (!card || !listaEl) return;
+
+  try {
+    const data = await apiFetch('/api/recebimento/conferencias');
+    const lista = data.conferencias || [];
+    if (lista.length === 0) {
+      card.classList.add('hidden');
+      listaEl.innerHTML = '';
+      return;
+    }
+
+    card.classList.remove('hidden');
+    listaEl.innerHTML = lista
+      .map((c) => {
+        const dt = c.atualizadoEm
+          ? new Date(c.atualizadoEm).toLocaleString('pt-BR', {
+              day: '2-digit',
+              month: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : '';
+        const badgeEtapa =
+          c.etapa === 'RECONTAGEM'
+            ? `<span class="badge badge-red">Em Recontagem (${(c.codProdsDivergentes || []).length} diverg.)</span>`
+            : `<span class="badge badge-blue">Em Contagem (${c.totalItensBipados || 0} bipados)</span>`;
+        return `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 12px; border:1px solid #e2e8f0; border-radius:10px; background:#f8fafc;">
+            <div>
+              <strong>NF ${c.numnota || c.nunotaSaida}</strong>
+              <span style="color:#64748b; font-size:0.85rem;"> (NUNOTA ${c.nunotaSaida})</span>
+              ${badgeEtapa}
+              <div style="color:#475569; font-size:0.82rem; margin-top:2px;">
+                ${escapeHtml(c.nomeEmpOrigem || 'Origem')} ➔ ${escapeHtml(c.nomeEmpDestino || 'Destino')}
+                ${c.atualizadoPor ? ` • Último acesso: ${escapeHtml(c.atualizadoPor)}` : ''}
+                ${dt ? ` em ${dt}` : ''}
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" onclick="abrirNotaNoRecebimento('${c.numnota || c.nunotaSaida}', ${c.codEmpDestino || 0})">
+              ▶ Continuar Conferência
+            </button>
+          </div>
+        `;
+      })
+      .join('');
+  } catch (_) {
+    // silencioso
+  }
+}
+
 window.abrirNotaNoRecebimento = function abrirNotaNoRecebimento(numero, codEmpDestino) {
   switchTab('entrada');
   if (codEmpDestino) {
@@ -781,6 +909,27 @@ async function puxarNotaRecebimento() {
     state.entrada.produtoAtual = null;
     state.entrada.mostrarQtdNota = Boolean(data.recebimentoStatus?.jaRecebida);
     state.entrada.ultimoResultadoVerificacao = null;
+    state.entrada.etapa = 'CONTAGEM';
+    state.entrada.primeiraContagem = null;
+    state.entrada.codProdsDivergentes = [];
+    state.entrada.mostrarTodosNaRecontagem = false;
+    atualizarStatusSalvamentoUI('');
+
+    let retomouSalva = false;
+    if (!data.recebimentoStatus?.jaRecebida && data.conferenciaSalva) {
+      const salva = data.conferenciaSalva;
+      state.entrada.conferidos = salva.conferidos ? { ...salva.conferidos } : {};
+      state.entrada.extras = salva.extras ? { ...salva.extras } : {};
+      state.entrada.etapa = salva.etapa === 'RECONTAGEM' ? 'RECONTAGEM' : 'CONTAGEM';
+      state.entrada.primeiraContagem = salva.primeiraContagem || null;
+      state.entrada.codProdsDivergentes = Array.isArray(salva.codProdsDivergentes)
+        ? salva.codProdsDivergentes.map((c) => Number(c))
+        : [];
+      retomouSalva = true;
+      atualizarStatusSalvamentoUI(
+        `💾 Conferência retomada (${salva.atualizadoPor ? `salva por ${salva.atualizadoPor}` : 'salva anteriormente'})`
+      );
+    }
 
     // Ajusta automaticamente a loja destino caso a nota pertença a outra filial destinatária
     if (
@@ -791,6 +940,13 @@ async function puxarNotaRecebimento() {
       document.getElementById('entradaLocalDest').value = String(data.nota.codLocalDestinoPadrao);
       showAlert(
         `Atenção: Esta nota é destinada para "${data.nota.nomeEmpDestinoEsperado}". Ajustamos automaticamente a Loja Recebedora.`,
+        'info'
+      );
+    } else if (retomouSalva) {
+      showAlert(
+        state.entrada.etapa === 'RECONTAGEM'
+          ? 'Conferência anterior recuperada na etapa de RECONTAGEM dos itens divergentes.'
+          : 'Conferência anterior recuperada automaticamente! Continue a bipagem de onde parou.',
         'info'
       );
     }
@@ -817,7 +973,10 @@ async function puxarNotaRecebimento() {
       cardScanner.classList.add('hidden');
       footerAcoes.classList.add('hidden');
     } else {
-      badgeContainer.innerHTML = `<span class="badge badge-blue">Aguardando Conferência Física</span>`;
+      badgeContainer.innerHTML =
+        state.entrada.etapa === 'RECONTAGEM'
+          ? `<span class="badge badge-red">⚠ Em Recontagem Cega (${state.entrada.codProdsDivergentes.length} divergente(s))</span>`
+          : `<span class="badge badge-blue">Aguardando Conferência Física</span>`;
       cardScanner.classList.remove('hidden');
       footerAcoes.classList.remove('hidden');
       setTimeout(() => document.getElementById('inputBarcodeEntrada').focus(), 60);
@@ -951,6 +1110,7 @@ function registrarQtdItemEntrada(prod, qtdAdicional) {
   document.getElementById('bannerVerificacao').classList.add('hidden');
 
   renderConferenciaEntrada();
+  salvarConferenciaServidor(false);
   document.getElementById('inputBarcodeEntrada').focus();
 }
 
@@ -960,13 +1120,51 @@ function renderConferenciaEntrada() {
   const extras = Object.values(state.entrada.extras).filter((e) => e.qtdConferida > 0);
   const verif = state.entrada.ultimoResultadoVerificacao;
   const jaRecebida = state.entrada.recebimentoStatus?.jaRecebida;
+  const emRecontagem = !jaRecebida && state.entrada.etapa === 'RECONTAGEM';
+  const setDivergentes = new Set((state.entrada.codProdsDivergentes || []).map((c) => Number(c)));
+  const filtrarSomenteDivergentes = emRecontagem && !state.entrada.mostrarTodosNaRecontagem && setDivergentes.size > 0;
+
+  // Atualiza títulos, botões e instruções conforme etapa (Contagem x Recontagem)
+  const tituloTabela = document.getElementById('tituloTabelaEntrada');
+  const btnVoltarTodos = document.getElementById('btnVoltarTodosItens');
+  const hintRodape = document.getElementById('textoHintRecebimento');
+  const btnPrincipal = document.getElementById('btnVerificarELancar');
+
+  if (tituloTabela) {
+    tituloTabela.textContent = filtrarSomenteDivergentes
+      ? `3. RECONTAGEM CEGA — Apenas Itens com Divergência (${setDivergentes.size})`
+      : '3. Itens da Nota × Quantidade Conferida';
+  }
+  if (btnVoltarTodos) {
+    btnVoltarTodos.classList.toggle('hidden', !emRecontagem);
+    btnVoltarTodos.textContent = state.entrada.mostrarTodosNaRecontagem
+      ? 'Mostrar Apenas Divergentes'
+      : 'Ver Todos os Itens';
+  }
+  if (!jaRecebida && hintRodape && btnPrincipal) {
+    if (emRecontagem) {
+      hintRodape.innerHTML =
+        'Reconte fisicamente <strong>apenas os itens divergentes</strong>. Se a recontagem confirmar a mesma quantidade da 1ª contagem, o sistema autorizará a entrada da nota e emitirá automaticamente a nota de ajuste (TOP 5001).';
+      if (!btnPrincipal.disabled) {
+        btnPrincipal.textContent = 'Confirmar Recontagem e Concluir';
+      }
+    } else {
+      hintRodape.innerHTML =
+        'As quantidades bipadas são <strong>salvas automaticamente</strong> para continuar depois. Ao finalizar, caso haja divergência, o sistema solicitará recontagem apenas dos itens divergentes.';
+      if (!btnPrincipal.disabled) {
+        btnPrincipal.textContent = 'Finalizar Conferência';
+      }
+    }
+  }
 
   // Atualiza barra de progresso (quantos itens da nota já foram bipados)
   const qtdItensBipados = itens.filter((i) => (conferidos[i.codProd] || 0) > 0).length;
   const pct = itens.length ? Math.round((qtdItensBipados / itens.length) * 100) : 0;
   document.getElementById('confTextoProgresso').textContent = jaRecebida
     ? `Nota já recebida e confirmada no estoque (${itens.length} itens)`
-    : `${qtdItensBipados} de ${itens.length} item(ns) da nota bipados`;
+    : emRecontagem
+      ? `Etapa de Recontagem: ${setDivergentes.size} item(ns) divergente(s) para recontar`
+      : `${qtdItensBipados} de ${itens.length} item(ns) da nota bipados`;
   document.getElementById('confPercentualProgresso').textContent = jaRecebida ? '100%' : `${pct}%`;
   document.getElementById('confBarraProgresso').style.width = jaRecebida ? '100%' : `${pct}%`;
 
@@ -975,19 +1173,30 @@ function renderConferenciaEntrada() {
     verif.itens.forEach((vi) => verifMap.set(vi.codProd, vi));
   }
 
+  const itensExibidos = filtrarSomenteDivergentes
+    ? itens.filter((it) => setDivergentes.has(Number(it.codProd)))
+    : itens;
+
   // Conferência 100% cega: nunca exibe quantidade esperada da nota nem diferença exata
-  const rowsHtml = itens.map((item) => {
+  const rowsHtml = itensExibidos.map((item) => {
     const qtdConf = jaRecebida
       ? (item.qtdEsperada ?? conferidos[item.codProd] ?? 0)
       : conferidos[item.codProd] || 0;
     const itemVerif = verifMap.get(item.codProd);
+    const ehDivergente = setDivergentes.has(Number(item.codProd));
 
     let rowClass = '';
     let statusBadge = `<span class="badge badge-amber">Aguardando bip</span>`;
 
     if (jaRecebida) {
       rowClass = 'row-ok';
-      statusBadge = `<span class="badge badge-green">Recebido 100%</span>`;
+      statusBadge = `<span class="badge badge-green">Recebido</span>`;
+    } else if (emRecontagem && ehDivergente) {
+      rowClass = 'row-divergente';
+      statusBadge =
+        qtdConf > 0
+          ? `<span class="badge badge-blue">Recontado (${qtdConf} ${escapeHtml(item.codVol)})</span>`
+          : `<span class="badge badge-red">⚠ Divergente — Recontar</span>`;
     } else if (itemVerif) {
       if (itemVerif.status === 'OK') {
         rowClass = 'row-ok';
@@ -1026,7 +1235,7 @@ function renderConferenciaEntrada() {
             jaRecebida
               ? '—'
               : `<button type="button" class="btn btn-ghost btn-sm" onclick="ajustarQtdConferida(${item.codProd}, 0, false)">
-                  Recontar
+                  Zerar item
                 </button>`
           }
         </td>
@@ -1034,8 +1243,24 @@ function renderConferenciaEntrada() {
     `;
   });
 
-  // Renderiza eventuais itens extras (fora da nota)
+  // Renderiza eventuais itens extras (fora da nota) — na recontagem também inclui extras divergentes mesmo zerados
+  const extrasMapExibir = new Map();
   for (const extra of extras) {
+    extrasMapExibir.set(Number(extra.codProd), extra);
+  }
+  if (emRecontagem && state.entrada.primeiraContagem?.extras) {
+    for (const exPrim of Object.values(state.entrada.primeiraContagem.extras)) {
+      const cp = Number(exPrim.codProd);
+      if (setDivergentes.has(cp) && !extrasMapExibir.has(cp)) {
+        extrasMapExibir.set(cp, {
+          ...exPrim,
+          qtdConferida: 0,
+        });
+      }
+    }
+  }
+
+  for (const extra of extrasMapExibir.values()) {
     rowsHtml.push(`
       <tr class="row-divergente">
         <td><strong>${extra.codProd}</strong></td>
@@ -1052,10 +1277,10 @@ function renderConferenciaEntrada() {
             onchange="ajustarQtdConferida(${extra.codProd}, this.value, true)"
           />
         </td>
-        <td><span class="badge badge-red">⚠ Item não pertence à nota</span></td>
+        <td><span class="badge badge-red">⚠ Item fora da nota — Recontar</span></td>
         <td>
           <button type="button" class="btn-danger-sm" onclick="ajustarQtdConferida(${extra.codProd}, 0, true)">
-            Remover
+            Zerar
           </button>
         </td>
       </tr>
@@ -1068,8 +1293,20 @@ function renderConferenciaEntrada() {
 window.ajustarQtdConferida = function ajustarQtdConferida(codProd, valor, isExtra) {
   const qtd = Math.max(0, Number(valor || 0));
   if (isExtra) {
-    if (qtd === 0) delete state.entrada.extras[codProd];
-    else if (state.entrada.extras[codProd]) state.entrada.extras[codProd].qtdConferida = qtd;
+    if (qtd === 0) {
+      delete state.entrada.extras[codProd];
+    } else {
+      const baseExtra =
+        state.entrada.extras[codProd] || state.entrada.primeiraContagem?.extras?.[codProd] || {
+          codProd: Number(codProd),
+          descrProd: `Produto ${codProd}`,
+          codVol: 'UN',
+        };
+      state.entrada.extras[codProd] = {
+        ...baseExtra,
+        qtdConferida: Number(qtd.toFixed(4)),
+      };
+    }
   } else {
     if (qtd === 0) delete state.entrada.conferidos[codProd];
     else state.entrada.conferidos[codProd] = Number(qtd.toFixed(4));
@@ -1077,6 +1314,7 @@ window.ajustarQtdConferida = function ajustarQtdConferida(codProd, valor, isExtr
   state.entrada.ultimoResultadoVerificacao = null;
   document.getElementById('bannerVerificacao').classList.add('hidden');
   renderConferenciaEntrada();
+  salvarConferenciaServidor(false);
 };
 
 async function verificarELancarRecebimento() {
@@ -1093,14 +1331,31 @@ async function verificarELancarRecebimento() {
     codProd: Number(codProd),
     qtdConferida: Number(qtdConferida),
   }));
-  const itensExtras = Object.values(state.entrada.extras);
+  const itensExtras = Object.values(state.entrada.extras).filter((e) => Number(e.qtdConferida || 0) > 0);
+
+  const primeiraContagemPayload = state.entrada.primeiraContagem
+    ? {
+        itensConferidos: Object.entries(state.entrada.primeiraContagem.conferidos || {}).map(
+          ([codProd, qtdConferida]) => ({
+            codProd: Number(codProd),
+            qtdConferida: Number(qtdConferida),
+          })
+        ),
+        itensExtras: Object.values(state.entrada.primeiraContagem.extras || {}).filter(
+          (e) => Number(e.qtdConferida || 0) > 0
+        ),
+      }
+    : null;
 
   const btn = document.getElementById('btnVerificarELancar');
   const banner = document.getElementById('bannerVerificacao');
 
   try {
     btn.disabled = true;
-    btn.textContent = 'Verificando 100% e Lançando...';
+    btn.textContent =
+      state.entrada.etapa === 'RECONTAGEM'
+        ? 'Validando Recontagem e Processando...'
+        : 'Verificando Conferência...';
 
     const res = await apiFetch('/api/recebimento/lancar', {
       method: 'POST',
@@ -1111,50 +1366,139 @@ async function verificarELancarRecebimento() {
         responsavel,
         itensConferidos,
         itensExtras,
+        etapa: state.entrada.etapa,
+        primeiraContagem: primeiraContagemPayload,
       }),
     });
 
-    if (!res.recebido100 || !res.sucesso) {
+    if (!res.sucesso) {
       playSound('error');
+      const snapshotAtual = clonarEstadoContagem(state.entrada.conferidos, state.entrada.extras);
+      const codsDivergentes = (res.verificacao?.divergencias || []).map((d) => Number(d.codProd));
+
       state.entrada.ultimoResultadoVerificacao = res.verificacao;
+      state.entrada.etapa = 'RECONTAGEM';
+      state.entrada.primeiraContagem = snapshotAtual;
+      state.entrada.codProdsDivergentes = codsDivergentes;
+      state.entrada.mostrarTodosNaRecontagem = false;
+
+      // Zera apenas os itens divergentes para que o operador faça uma recontagem cega limpa
+      for (const cp of codsDivergentes) {
+        delete state.entrada.conferidos[cp];
+        delete state.entrada.extras[cp];
+      }
+
+      document.getElementById('confBadgeStatusEntrada').innerHTML = `
+        <span class="badge badge-red">⚠ Em Recontagem Cega (${codsDivergentes.length} divergente(s))</span>
+      `;
+
       renderConferenciaEntrada();
+      salvarConferenciaServidor(true);
+
+      const tituloBanner = res.recontagemDivergiuDaPrimeira
+        ? '⚠️ Recontagem diferente da 1ª contagem — Reconte novamente'
+        : '⚠️ Divergência detectada — Recontagem Obrigatória';
+      const textoBanner = res.recontagemDivergiuDaPrimeira
+        ? 'A nova contagem ficou diferente da 1ª contagem e ainda não bate com a nota. Reconte novamente os itens listados abaixo para confirmar a quantidade física real.'
+        : 'Exibimos abaixo apenas os itens que apresentaram divergência. Reconte fisicamente cada um e informe a quantidade real (conferência cega). Se a recontagem confirmar a mesma quantidade da 1ª contagem, a entrada será autorizada e o ajuste será emitido automaticamente.';
 
       banner.className = 'card verification-banner is-error';
       banner.innerHTML = `
         <div class="card-header" style="margin-bottom:6px">
-          <h2>❌ Conferência divergente — Nota NÃO lançada</h2>
-          <span class="badge badge-red">Conferência Cega</span>
+          <h2>${tituloBanner}</h2>
+          <span class="badge badge-red">Conferência Cega • ${codsDivergentes.length} item(ns)</span>
         </div>
-        <p>
-          A contagem informada não bateu 100% com a nota. Reconte fisicamente os itens destacados em vermelho
-          e clique novamente em <strong>OK — Verificar 100% e Lançar Nota</strong>.
-        </p>
+        <p>${textoBanner}</p>
       `;
       banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
     }
 
-    // SUCESSO 100% — NOTA LANÇADA NO SANKHYA!
+    // SUCESSO — NOTA DE ENTRADA LANÇADA NO SANKHYA (100% OU COM AJUSTE AUTOMÁTICO DE DIVERGÊNCIA)!
     playSound('complete');
     state.entrada.mostrarQtdNota = true;
     state.entrada.ultimoResultadoVerificacao = res.verificacao;
+    state.entrada.etapa = 'CONTAGEM';
+    state.entrada.primeiraContagem = null;
+    state.entrada.codProdsDivergentes = [];
     state.entrada.recebimentoStatus = {
       jaRecebida: true,
       nunotaEntradaConfirmada: res.nunotaEntrada,
     };
+    atualizarStatusSalvamentoUI('');
 
     document.getElementById('cardScannerEntrada').classList.add('hidden');
     document.getElementById('footerRecebimentoAcoes').classList.add('hidden');
-    document.getElementById('confBadgeStatusEntrada').innerHTML = `
-      <span class="badge badge-green">RECEBIDO 100% • ENTRADA LANÇADA (NUNOTA ${res.nunotaEntrada})</span>
-    `;
+    document.getElementById('confBadgeStatusEntrada').innerHTML = res.divergenciaConfirmada
+      ? `<span class="badge badge-green">ENTRADA AUTORIZADA COM AJUSTE (NUNOTA ${res.nunotaEntrada})</span>`
+      : `<span class="badge badge-green">RECEBIDO 100% • ENTRADA LANÇADA (NUNOTA ${res.nunotaEntrada})</span>`;
 
     renderConferenciaEntrada();
+    carregarConferenciasEmAndamento();
+
+    const notasAjusteHtml = (res.notasAjusteEmitidas || [])
+      .map(
+        (na) => `
+          <div style="margin-top:12px; padding:12px; border-radius:10px; border:1px solid #bfdbfe; background:#eff6ff;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <strong>📄 ${escapeHtml(na.titulo)} — TOP 5001</strong>
+                <div style="font-size:0.86rem; color:#1e3a8a; margin-top:2px;">
+                  NF Nº <strong>${na.numnota || na.nunota}</strong> (NUNOTA ${na.nunota}) • ${escapeHtml(na.origem)} ➔ ${escapeHtml(na.destino)}
+                  • Status: <strong>${na.statusNota === 'L' ? 'Liberada / Confirmada' : na.statusNota}</strong>
+                </div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-success btn-sm" onclick="abrirImpressaoDanfe(${na.nunota}, '${na.numnota || ''}')">
+                  🖨️ DANFE PDF
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="abrirModalEtiquetasVolumes({ destino: '${escapeHtml(na.destino)}', origem: '${escapeHtml(na.origem)}', numnota: '${na.numnota || na.nunota}', nunota: ${na.nunota}, qtdVolumes: 1 })">
+                  🏷️ Etiqueta 10×8cm
+                </button>
+              </div>
+            </div>
+            <ul style="margin:8px 0 0 18px; font-size:0.85rem; color:#1e293b;">
+              ${(na.itens || [])
+                .map(
+                  (it) =>
+                    `<li><strong>${it.codProd}</strong> — ${escapeHtml(it.descrProd)}: <strong>${it.qtd} ${escapeHtml(it.codVol)}</strong></li>`
+                )
+                .join('')}
+            </ul>
+            ${
+              na.avisoConfirmacao
+                ? `<div class="alert alert-info" style="margin-top:8px">Aviso Sankhya: ${escapeHtml(na.avisoConfirmacao)}</div>`
+                : ''
+            }
+          </div>
+        `
+      )
+      .join('');
+
+    const errosAjusteHtml = (res.errosNotasAjuste || [])
+      .map(
+        (ea) => `
+          <div class="alert alert-error" style="margin-top:10px; display:block;">
+            <strong>⚠️ Não foi possível emitir automaticamente: ${escapeHtml(ea.titulo)}</strong><br/>
+            Motivo: ${escapeHtml(ea.erro)}
+            <ul style="margin:6px 0 0 18px; font-size:0.85rem;">
+              ${(ea.itens || [])
+                .map((it) => `<li>${it.codProd} — ${escapeHtml(it.descrProd)}: ${it.qtd} ${escapeHtml(it.codVol)}</li>`)
+                .join('')}
+            </ul>
+          </div>
+        `
+      )
+      .join('');
 
     banner.className = 'card verification-banner is-ok';
     banner.innerHTML = `
       <div class="card-header">
-        <h2>✅ OK — Recebido 100%! Nota de Entrada Lançada no Sankhya!</h2>
+        <h2>${
+          res.divergenciaConfirmada
+            ? '✅ Entrada Autorizada e Ajuste de Divergência Emitido!'
+            : '✅ OK — Recebido 100%! Nota de Entrada Lançada no Sankhya!'
+        }</h2>
         <span class="badge badge-green">TOP 5005 Confirmada</span>
       </div>
       <div class="receipt-grid">
@@ -1171,6 +1515,8 @@ async function verificarELancarRecebimento() {
           <strong>${res.statusNota === 'L' ? 'Liberada / Estoque Atualizado' : res.statusNota}</strong>
         </div>
       </div>
+      ${notasAjusteHtml}
+      ${errosAjusteHtml}
       ${
         res.avisoConfirmacao
           ? `<div class="alert alert-info" style="margin-top:12px">Aviso Sankhya: ${escapeHtml(res.avisoConfirmacao)}</div>`
@@ -1183,7 +1529,10 @@ async function verificarELancarRecebimento() {
     showAlert(`Erro ao verificar/lançar recebimento: ${err.message}`, 'error');
   } finally {
     btn.disabled = false;
-    btn.textContent = 'OK — Verificar 100% e Lançar Nota';
+    btn.textContent =
+      state.entrada.etapa === 'RECONTAGEM'
+        ? 'Confirmar Recontagem e Concluir'
+        : 'Finalizar Conferência';
   }
 }
 
@@ -2469,13 +2818,38 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('inputBarcodeEntrada').focus();
   });
 
-  document.getElementById('btnZerarConferencia').addEventListener('click', () => {
+  document.getElementById('btnAtualizarConferenciasSalvas')?.addEventListener('click', () => {
+    carregarConferenciasEmAndamento();
+  });
+
+  document.getElementById('btnVoltarTodosItens')?.addEventListener('click', () => {
+    state.entrada.mostrarTodosNaRecontagem = !state.entrada.mostrarTodosNaRecontagem;
+    renderConferenciaEntrada();
+  });
+
+  document.getElementById('btnZerarConferencia').addEventListener('click', async () => {
     if (state.entrada.recebimentoStatus?.jaRecebida) return;
-    if (window.confirm('Zerar toda a contagem desta nota e recomeçar a bipagem?')) {
+    if (window.confirm('Zerar toda a contagem desta nota e recomeçar a bipagem do zero?')) {
       state.entrada.conferidos = {};
       state.entrada.extras = {};
       state.entrada.ultimoResultadoVerificacao = null;
+      state.entrada.etapa = 'CONTAGEM';
+      state.entrada.primeiraContagem = null;
+      state.entrada.codProdsDivergentes = [];
+      state.entrada.mostrarTodosNaRecontagem = false;
       document.getElementById('bannerVerificacao').classList.add('hidden');
+      document.getElementById('confBadgeStatusEntrada').innerHTML =
+        '<span class="badge badge-blue">Aguardando Conferência Física</span>';
+      atualizarStatusSalvamentoUI('');
+      if (state.entrada.nota?.nunota) {
+        try {
+          await apiFetch('/api/recebimento/conferencia/limpar', {
+            method: 'POST',
+            body: JSON.stringify({ nunotaSaida: state.entrada.nota.nunota }),
+          });
+          carregarConferenciasEmAndamento();
+        } catch (_) {}
+      }
       renderConferenciaEntrada();
       document.getElementById('inputBarcodeEntrada').focus();
     }

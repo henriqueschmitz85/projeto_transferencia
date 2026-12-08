@@ -4,6 +4,7 @@ const path = require('path');
 const sankhya = require('./sankhya');
 const auth = require('./auth');
 const userStore = require('./user-store');
+const conferenciaStore = require('./conferencia-store');
 
 const DATA_DIR = process.env.VERCEL
   ? path.join(os.tmpdir(), 'upmais-data')
@@ -292,6 +293,30 @@ async function handleApiRequest(req, res) {
       return sendJson(res, 200, resultado);
     }
 
+    if (pathname === '/api/recebimento/conferencias' && req.method === 'GET') {
+      const codEmpFiltro =
+        usuarioAtual.perfil === 'GERENTE_REGIONAL'
+          ? searchParams.get('codEmpDestino') || null
+          : usuarioAtual.codEmpPadrao || searchParams.get('codEmpDestino') || null;
+      const lista = await conferenciaStore.listarConferencias({ codEmpDestino: codEmpFiltro });
+      return sendJson(res, 200, { conferencias: lista });
+    }
+
+    if (pathname === '/api/recebimento/conferencia/salvar' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const salvo = await conferenciaStore.salvarConferencia(body.nunotaSaida, {
+        ...body,
+        atualizadoPor: usuarioAtual.nomeCompleto || usuarioAtual.usuario,
+      });
+      return sendJson(res, 200, { salvo: true, conferencia: salvo });
+    }
+
+    if (pathname === '/api/recebimento/conferencia/limpar' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      await conferenciaStore.removerConferencia(body.nunotaSaida);
+      return sendJson(res, 200, { removido: true });
+    }
+
     if (pathname === '/api/recebimento/nota' && req.method === 'GET') {
       const numero = searchParams.get('numero') || '';
       const codEmpDestino = searchParams.get('codEmpDestino') || '';
@@ -301,12 +326,14 @@ async function handleApiRequest(req, res) {
       // Na tela de conferência de recebimento (conferência 100% cega),
       // nunca enviamos quantidades esperadas ou valores totais enquanto a nota não for recebida.
       if (!modoDetalhe && !resultado.recebimentoStatus?.jaRecebida) {
+        const conferenciaSalva = await conferenciaStore.obterConferencia(resultado.nota.nunota);
         return sendJson(res, 200, {
           nota: {
             ...resultado.nota,
             vlrNota: null,
           },
           recebimentoStatus: resultado.recebimentoStatus,
+          conferenciaSalva,
           itens: (resultado.itens || []).map((it) => ({
             codProd: it.codProd,
             descrProd: it.descrProd,
@@ -372,12 +399,19 @@ async function handleApiRequest(req, res) {
         responsavel: responsavelFinal,
       });
       if (resultado.sucesso) {
+        await conferenciaStore.removerConferencia(body.nunotaSaida).catch(() => {});
         registrarLogLocal({
           tipo: 'ENTRADA',
           nunotaSaida: body.nunotaSaida,
           nunotaEntrada: resultado.nunotaEntrada,
           numnota: resultado.numnota,
           codEmpDestino: body.codEmpDestino,
+          divergenciaConfirmada: Boolean(resultado.divergenciaConfirmada),
+          notasAjusteEmitidas: (resultado.notasAjusteEmitidas || []).map((n) => ({
+            tipoAjuste: n.tipoAjuste,
+            nunota: n.nunota,
+            numnota: n.numnota,
+          })),
           loginSistema: usuarioAtual.usuario,
           responsavel: responsavelFinal,
         });

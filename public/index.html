@@ -375,6 +375,17 @@
         </div>
       </div>
 
+      <!-- CONFERÊNCIAS SALVAS EM ANDAMENTO (PARA CONTINUAR POSTERIORMENTE) -->
+      <div id="cardConferenciasEmAndamento" class="card hidden">
+        <div class="card-header">
+          <h2>💾 Conferências em Andamento (Continuar)</h2>
+          <button type="button" id="btnAtualizarConferenciasSalvas" class="btn btn-ghost btn-sm">
+            Atualizar
+          </button>
+        </div>
+        <div id="listaConferenciasSalvas" style="display:flex; flex-direction:column; gap:8px;"></div>
+      </div>
+
       <!-- PAINEL ATIVO DE CONFERÊNCIA DA NOTA -->
       <div id="painelConferenciaAtiva" class="hidden">
         <!-- CABEÇALHO DA NOTA CARREGADA -->
@@ -385,7 +396,10 @@
               <h3 id="confTituloNota">Nota Nº —</h3>
               <p id="confRotaNota">— ➔ —</p>
             </div>
-            <div id="confBadgeStatusEntrada"></div>
+            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:6px;">
+              <div id="confBadgeStatusEntrada"></div>
+              <small id="confStatusSalvo" style="color:#64748b; font-size:0.78rem;"></small>
+            </div>
           </div>
 
           <div class="progress-wrap">
@@ -461,10 +475,15 @@
         <!-- TABELA DE ITENS DA NOTA PARA CONFERÊNCIA -->
         <div class="card">
           <div class="card-header">
-            <h2>3. Itens da Nota × Quantidade Conferida</h2>
-            <button type="button" id="btnZerarConferencia" class="btn btn-ghost btn-sm">
-              Zerar Contagem
-            </button>
+            <h2 id="tituloTabelaEntrada">3. Itens da Nota × Quantidade Conferida</h2>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" id="btnVoltarTodosItens" class="btn btn-outline btn-sm hidden">
+                Ver Todos os Itens
+              </button>
+              <button type="button" id="btnZerarConferencia" class="btn btn-ghost btn-sm">
+                Zerar Contagem
+              </button>
+            </div>
           </div>
 
           <div class="table-wrap">
@@ -485,11 +504,11 @@
           </div>
 
           <div id="footerRecebimentoAcoes" class="footer-cta">
-            <div class="footer-hint">
-              O sistema verificará se todos os itens foram recebidos <strong>100%</strong>. Se bater 100%, lançará automaticamente a nota de entrada (TOP 5005).
+            <div id="textoHintRecebimento" class="footer-hint">
+              As quantidades bipadas são <strong>salvas automaticamente</strong> para continuar depois. Ao finalizar, caso haja divergência, o sistema solicitará recontagem apenas dos itens divergentes.
             </div>
             <button type="button" id="btnVerificarELancar" class="btn btn-success btn-lg">
-              OK — Verificar 100% e Lançar Nota
+              Finalizar Conferência
             </button>
           </div>
         </div>
