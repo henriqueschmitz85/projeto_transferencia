@@ -1364,10 +1364,10 @@ async function lancarNotaEntrada({
     // 1) Itens que vieram A MENOS: emite TOP 5001 da Loja Destino -> Loja Origem para devolver o estoque que não chegou
     if (itensFalta.length > 0) {
       try {
-        const notaFalta = await emitirNotaTransferenciaSaida({
-          codEmpOrigem: empDestFinal,
-          codLocalOrigem: localDestFinal,
-          codEmpDestino: dadosSaida.nota.codEmpOrigem,
+        const notaFalta = await emitirNotaSaida({
+          codEmpOrig: empDestFinal,
+          codLocalOrig: localDestFinal,
+          codEmpDest: dadosSaida.nota.codEmpOrigem,
           responsavel,
           observacao: `Ajuste automático de divergência (itens recebidos a menos na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
           qtdVolumes: 1,
@@ -1403,10 +1403,10 @@ async function lancarNotaEntrada({
     if (itensSobra.length > 0) {
       try {
         const localOrigemPadrao = DEFAULT_LOCAL_BY_EMP[dadosSaida.nota.codEmpOrigem] || 101000;
-        const notaSobra = await emitirNotaTransferenciaSaida({
-          codEmpOrigem: dadosSaida.nota.codEmpOrigem,
-          codLocalOrigem: localOrigemPadrao,
-          codEmpDestino: empDestFinal,
+        const notaSobra = await emitirNotaSaida({
+          codEmpOrig: dadosSaida.nota.codEmpOrigem,
+          codLocalOrig: localOrigemPadrao,
+          codEmpDest: empDestFinal,
           responsavel,
           observacao: `Ajuste automático de divergência (itens recebidos a mais na NF ${dadosSaida.nota.numnota} / NUNOTA ${dadosSaida.nota.nunota})`,
           qtdVolumes: 1,
