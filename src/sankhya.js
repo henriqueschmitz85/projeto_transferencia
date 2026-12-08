@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const https = require('https');
 const tls = require('tls');
+const { redisGetKey, redisSetKey } = require('./user-store');
 
 const EXTRA_CA_PATH = path.join(__dirname, '..', 'certs', 'extra-ca.pem');
 const HTTPS_AGENT = new https.Agent({
@@ -55,10 +56,14 @@ const DEFAULT_LOCAL_BY_EMP = {
   6: 140000, // LOJA SANTO AMARO
 };
 
+const SANKHYA_TOKEN_REDIS_KEY = 'upmais:sankhya:oauth_token:v1';
+
 let tokenCache = {
   accessToken: null,
   expiresAt: 0,
 };
+
+let tokenRefreshPromise = null;
 
 let metadataCache = {
   data: null,
@@ -136,56 +141,113 @@ function httpRequestBuffer(urlString, { method = 'GET', headers = {} } = {}) {
   });
 }
 
+async function lerTokenCompartilhadoRedis() {
+  try {
+    const raw = await redisGetKey(SANKHYA_TOKEN_REDIS_KEY);
+    if (!raw) return null;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (parsed && parsed.accessToken && Number(parsed.expiresAt) > Date.now() + 5000) {
+      return {
+        accessToken: String(parsed.accessToken),
+        expiresAt: Number(parsed.expiresAt),
+      };
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function salvarTokenCompartilhadoRedis(accessToken, expiresAt) {
+  try {
+    await redisSetKey(
+      SANKHYA_TOKEN_REDIS_KEY,
+      JSON.stringify({ accessToken, expiresAt })
+    );
+  } catch (_) {}
+}
+
+function isSankhyaAuthError(res) {
+  if (res.status === 401 || res.status === 403) return true;
+  if (res.data && String(res.data.status) !== '1') {
+    const msg = String(res.data.statusMessage || res.data.error || res.data.message || '');
+    if (/n[aã]o autorizado|unauthoriz|token expir|token inv[aá]lido|sess[aã]o expir/i.test(msg)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function getAccessToken(forceRefresh = false) {
   if (!forceRefresh && tokenCache.accessToken && Date.now() < tokenCache.expiresAt) {
     return tokenCache.accessToken;
   }
 
-  const { clientId, clientSecret, apiToken } = getCredentials();
-  const faltando = [
-    !clientId && 'CLIENT_ID',
-    !clientSecret && 'CLIENT_SECRET',
-    !apiToken && 'API_TOKEN',
-  ].filter(Boolean);
-
-  if (faltando.length > 0) {
-    throw new Error(
-      `Variáveis não configuradas no servidor (${faltando.join(', ')}). Na Vercel, vá em Settings > Environment Variables, salve-as e faça um Redeploy.`
-    );
+  if (!forceRefresh) {
+    const compartilhado = await lerTokenCompartilhadoRedis();
+    if (compartilhado) {
+      tokenCache = compartilhado;
+      return compartilhado.accessToken;
+    }
   }
 
-  const formBody = new URLSearchParams({
-    grant_type: 'client_credentials',
-    client_id: clientId,
-    client_secret: clientSecret,
-  }).toString();
-
-  const res = await httpRequest(`${BASE_URL}/authenticate`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json',
-      'X-Token': apiToken,
-    },
-    body: formBody,
-  });
-
-  const token = res.data?.access_token || res.data?.bearerToken;
-  if (res.status !== 200 || !token) {
-    const msg = res.data?.error_description || res.data?.statusMessage || res.raw || `HTTP ${res.status}`;
-    throw new Error(`Falha na autenticação Sankhya: ${msg}`);
+  if (tokenRefreshPromise) {
+    return tokenRefreshPromise;
   }
 
-  const expiresIn = Number(res.data?.expires_in || 300);
-  tokenCache = {
-    accessToken: token,
-    expiresAt: Date.now() + Math.max(expiresIn - 30, 30) * 1000,
-  };
+  tokenRefreshPromise = (async () => {
+    const { clientId, clientSecret, apiToken } = getCredentials();
+    const faltando = [
+      !clientId && 'CLIENT_ID',
+      !clientSecret && 'CLIENT_SECRET',
+      !apiToken && 'API_TOKEN',
+    ].filter(Boolean);
 
-  return token;
+    if (faltando.length > 0) {
+      throw new Error(
+        `Variáveis não configuradas no servidor (${faltando.join(', ')}). Na Vercel, vá em Settings > Environment Variables, salve-as e faça um Redeploy.`
+      );
+    }
+
+    const formBody = new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+    }).toString();
+
+    const res = await httpRequest(`${BASE_URL}/authenticate`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        'X-Token': apiToken,
+      },
+      body: formBody,
+    });
+
+    const token = res.data?.access_token || res.data?.bearerToken;
+    if (res.status !== 200 || !token) {
+      const msg = res.data?.error_description || res.data?.statusMessage || res.raw || `HTTP ${res.status}`;
+      throw new Error(`Falha na autenticação Sankhya: ${msg}`);
+    }
+
+    const expiresIn = Number(res.data?.expires_in || 300);
+    const expiresAt = Date.now() + Math.max(expiresIn - 30, 30) * 1000;
+    tokenCache = {
+      accessToken: token,
+      expiresAt,
+    };
+
+    await salvarTokenCompartilhadoRedis(token, expiresAt);
+    return token;
+  })();
+
+  try {
+    return await tokenRefreshPromise;
+  } finally {
+    tokenRefreshPromise = null;
+  }
 }
 
-async function callService(moduleName, serviceName, requestBody, retryAuth = true) {
+async function callService(moduleName, serviceName, requestBody, retryCount = 2) {
   const token = await getAccessToken(false);
   const url = `${BASE_URL}/gateway/v1/${moduleName}/service.sbr?serviceName=${encodeURIComponent(serviceName)}&outputType=json`;
   const payload = JSON.stringify({
@@ -203,9 +265,20 @@ async function callService(moduleName, serviceName, requestBody, retryAuth = tru
     body: payload,
   });
 
-  if (res.status === 401 && retryAuth) {
+  if (isSankhyaAuthError(res) && retryCount > 0) {
+    tokenCache = { accessToken: null, expiresAt: 0 };
+
+    // Se outra instância na Vercel já renovou o token no Redis, adota o token mais recente sem invalidá-lo
+    if (retryCount === 2) {
+      const compartilhado = await lerTokenCompartilhadoRedis();
+      if (compartilhado && compartilhado.accessToken !== token) {
+        tokenCache = compartilhado;
+        return callService(moduleName, serviceName, requestBody, retryCount - 1);
+      }
+    }
+
     await getAccessToken(true);
-    return callService(moduleName, serviceName, requestBody, false);
+    return callService(moduleName, serviceName, requestBody, retryCount - 1);
   }
 
   if (!res.data) {
@@ -1459,8 +1532,10 @@ async function obterDanfePdf(nunota) {
   }
 
   let ultimoErro = 'DANFE ainda não disponível para esta nota.';
+  let forcarNovoToken = false;
   for (let tentativa = 1; tentativa <= 3; tentativa++) {
-    const token = await getAccessToken(tentativa > 1);
+    const token = await getAccessToken(forcarNovoToken);
+    forcarNovoToken = false;
     const res = await httpRequestBuffer(`${BASE_URL}/v1/vendas/nfe/${nu}/danfe`, {
       method: 'GET',
       headers: {
@@ -1497,8 +1572,13 @@ async function obterDanfePdf(nunota) {
       ultimoErro = bodyText || `HTTP ${res.status}`;
     }
 
+    if (res.status === 401 || res.status === 403 || /n[aã]o autorizado|unauthoriz/i.test(ultimoErro)) {
+      tokenCache = { accessToken: null, expiresAt: 0 };
+      forcarNovoToken = true;
+    }
+
     if (tentativa < 3) {
-      await sleep(2000);
+      await sleep(forcarNovoToken ? 300 : 2000);
     }
   }
 

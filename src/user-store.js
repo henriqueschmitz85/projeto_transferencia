@@ -240,6 +240,34 @@ function tcpRedisCommand(redisUrlString, cmdArgs) {
   });
 }
 
+async function redisGetKey(key) {
+  try {
+    if (getRestRedisConfig()) {
+      return await restRedisCommand(['GET', key]);
+    }
+    const tcpUrl = getTcpRedisUrl();
+    if (tcpUrl) {
+      return await tcpRedisCommand(tcpUrl, ['GET', key]);
+    }
+  } catch (_) {}
+  return undefined;
+}
+
+async function redisSetKey(key, value) {
+  try {
+    if (getRestRedisConfig()) {
+      await restRedisCommand(['SET', key, value]);
+      return true;
+    }
+    const tcpUrl = getTcpRedisUrl();
+    if (tcpUrl) {
+      await tcpRedisCommand(tcpUrl, ['SET', key, value]);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
 async function lerDoRedis() {
   if (getRestRedisConfig()) {
     return restRedisCommand(['GET', REDIS_KEY]);
@@ -562,4 +590,6 @@ module.exports = {
   alterarStatusAtivoUsuario,
   atualizarEmpresaUsuario,
   excluirUsuario,
+  redisGetKey,
+  redisSetKey,
 };
